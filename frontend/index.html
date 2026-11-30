@@ -246,28 +246,34 @@
           nuevo arriba.
         </p>
         <form id="form-arqueo-ciego" class="arqueo-grid">
-          <div>
-            <label>Efectivo en Cajón ($)</label>
+          <div class="arqueo-field-box" id="box-arq-efectivo" data-campo="efectivo">
+            <label for="arq-efectivo">Efectivo en Cajón ($)</label>
             <input type="number" id="arq-efectivo" value="" placeholder="$ 0" min="0" step="any" />
           </div>
-          <div>
-            <label>Tarjeta Débito ($)</label>
+          <div class="arqueo-field-box" id="box-arq-debito" data-campo="debito">
+            <label for="arq-debito">Tarjeta Débito ($)</label>
             <input type="number" id="arq-debito" value="" placeholder="$ 0" min="0" step="any" />
           </div>
-          <div>
-            <label>Tarjeta Crédito ($)</label>
+          <div class="arqueo-field-box" id="box-arq-credito" data-campo="credito">
+            <label for="arq-credito">Tarjeta Crédito ($)</label>
             <input type="number" id="arq-credito" value="" placeholder="$ 0" min="0" step="any" />
           </div>
-          <div>
-            <label>Transferencia / QR ($)</label>
-            <input type="number" id="arq-qr" value="" placeholder="$ 0" min="0" step="any" />
-          </div>
-          <div>
-            <label>Cuenta Corriente ($)</label>
+          <div class="arqueo-field-box" id="box-arq-cuenta_corriente" data-campo="cuenta_corriente">
+            <label for="arq-fiado">Cuenta Corriente ($)</label>
             <input type="number" id="arq-fiado" value="" placeholder="$ 0" min="0" step="any" />
           </div>
-          <div class="full-span">
-            <button type="submit" class="btn-danger-xl">Confirmar Cierre de Caja</button>
+
+          <div class="full-span" id="wrap-btn-confirmar-cierre">
+            <button type="submit" id="btn-confirmar-cierre-caja" class="btn-danger-xl">Confirmar Cierre de Caja</button>
+          </div>
+
+          <!-- C1: Aviso de Discrepancia sin signo con acciones "Cargar c/Error" y "Modificar importes" -->
+          <div id="panel-discrepancia-cierre" class="discrepancia-alert-box full-span hidden">
+            <div class="discrepancia-notice-badge" id="aviso-discrepancia-texto">Discrepancia</div>
+            <div class="discrepancia-actions">
+              <button type="button" id="btn-cargar-con-error" class="btn-danger-xl">Cargar c/Error</button>
+              <button type="button" id="btn-modificar-importes" class="btn-secondary">Modificar importes</button>
+            </div>
           </div>
         </form>
       </div>

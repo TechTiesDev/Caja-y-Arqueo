@@ -335,9 +335,11 @@ function cerrarTurnoArqueoCiego(
     declarado_efectivo = 0,
     declarado_debito = 0,
     declarado_credito = 0,
-    declarado_qr = 0,
+    declarado_qr = undefined,
     declarado_cuenta_corriente = 0,
     observaciones_cierre = '',
+    validar_discrepancia = false,
+    forzar_cierre = false,
   },
   actor
 ) {
@@ -351,15 +353,56 @@ function cerrarTurnoArqueoCiego(
   if (turno.estado === 'CERRADO') throw new Error('El turno ya se encuentra cerrado.');
 
   const saldos = calcularSaldosEsperadosTurno(db, turno_id, empresaId);
+  const esperadoPorMedio = saldos.ventas_por_medio || {
+    EFECTIVO: 0,
+    DEBITO: 0,
+    CREDITO: 0,
+    QR_TRANSFERENCIA: 0,
+    CUENTA_CORRIENTE: 0,
+  };
 
   const decEfectivo = Number(declarado_efectivo || 0);
   const decDebito = Number(declarado_debito || 0);
   const decCredito = Number(declarado_credito || 0);
-  const decQr = Number(declarado_qr || 0);
+  // C2: El flujo de cierre ya no solicita transferencia; si no se envía declarado_qr, se asume el esperado de transferencia
+  const decQr =
+    declarado_qr !== undefined && declarado_qr !== null
+      ? Number(declarado_qr || 0)
+      : Number(esperadoPorMedio.QR_TRANSFERENCIA || 0);
   const decFiado = Number(declarado_cuenta_corriente || 0);
   const decDigitalTotal = decDebito + decCredito + decQr + decFiado;
 
-  const diferenciaEfectivo = Math.round((decEfectivo - saldos.esperado_efectivo) * 100) / 100;
+  const difEfectivo = Math.round((decEfectivo - saldos.esperado_efectivo) * 100) / 100;
+  const difDebito = Math.round((decDebito - Number(esperadoPorMedio.DEBITO || 0)) * 100) / 100;
+  const difCredito = Math.round((decCredito - Number(esperadoPorMedio.CREDITO || 0)) * 100) / 100;
+  const difQr = Math.round((decQr - Number(esperadoPorMedio.QR_TRANSFERENCIA || 0)) * 100) / 100;
+  const difFiado =
+    Math.round((decFiado - Number(esperadoPorMedio.CUENTA_CORRIENTE || 0)) * 100) / 100;
+
+  const camposConDiscrepancia = [];
+  if (Math.abs(difEfectivo) > 0.009) camposConDiscrepancia.push('efectivo');
+  if (Math.abs(difDebito) > 0.009) camposConDiscrepancia.push('debito');
+  if (Math.abs(difCredito) > 0.009) camposConDiscrepancia.push('credito');
+  if (declarado_qr !== undefined && declarado_qr !== null && Math.abs(difQr) > 0.009) {
+    camposConDiscrepancia.push('qr');
+  }
+  if (Math.abs(difFiado) > 0.009) camposConDiscrepancia.push('cuenta_corriente');
+
+  const hayDiscrepancia = camposConDiscrepancia.length > 0;
+
+  // C1: Si el cliente solicita validación previa y existe discrepancia sin forzar cierre,
+  // no cerrar el turno aún y devolver solo los contenedores afectados sin signo ni montos.
+  if (validar_discrepancia && hayDiscrepancia && !forzar_cierre) {
+    return {
+      turno_id,
+      cerrado: false,
+      requiere_confirmacion_discrepancia: true,
+      aviso: 'Discrepancia',
+      campos_con_discrepancia: camposConDiscrepancia,
+    };
+  }
+
+  const diferenciaEfectivo = difEfectivo;
   const diferenciaTotal =
     Math.round(
       (decEfectivo + decDigitalTotal - (saldos.esperado_efectivo + saldos.esperado_digital_total)) * 100
@@ -368,7 +411,9 @@ function cerrarTurnoArqueoCiego(
   let estadoCuadre = 'EXACTO';
   if (diferenciaTotal > 0.009) estadoCuadre = 'SOBRANTE';
   else if (diferenciaTotal < -0.009) estadoCuadre = 'FALTANTE';
+  else if (hayDiscrepancia) estadoCuadre = difEfectivo < -0.009 ? 'FALTANTE' : 'SOBRANTE';
 
+  const estadoFinalCierre = hayDiscrepancia ? 'Cerrada con discrepancia' : 'Cerrada balanceada';
   const cerradoEn = new Date().toISOString();
 
   db.prepare(`
@@ -422,6 +467,8 @@ function cerrarTurnoArqueoCiego(
       diferencia_efectivo: diferenciaEfectivo,
       diferencia_total: diferenciaTotal,
       estado_cuadre: estadoCuadre,
+      campos_con_discrepancia: camposConDiscrepancia,
+      cargado_con_error: Boolean(hayDiscrepancia && forzar_cierre),
     },
   });
 
@@ -436,6 +483,10 @@ function cerrarTurnoArqueoCiego(
       puesto_caja: registroCompleto.puesto_caja,
       nombre_turno: registroCompleto.nombre_turno,
       estado: registroCompleto.estado,
+      cerrado: true,
+      requiere_confirmacion_discrepancia: false,
+      estado_final_cierre: estadoFinalCierre,
+      campos_con_discrepancia: camposConDiscrepancia,
       cerrado_en: registroCompleto.cerrado_en,
       declarado_efectivo: registroCompleto.declarado_efectivo,
       declarado_debito: registroCompleto.declarado_debito,
@@ -447,7 +498,13 @@ function cerrarTurnoArqueoCiego(
     };
   }
 
-  return registroCompleto;
+  return {
+    ...registroCompleto,
+    cerrado: true,
+    requiere_confirmacion_discrepancia: false,
+    estado_final_cierre: estadoFinalCierre,
+    campos_con_discrepancia: camposConDiscrepancia,
+  };
 }
 
 module.exports = {

@@ -396,22 +396,66 @@
       const t = db.turnos.find((x) => x.id === body.turno_id);
       if (!t) throw new Error('Turno no encontrado.');
       const ventasTurno = db.ventas.filter((v) => v.turno_id === t.id && v.estado === 'COMPLETADA');
-      let efVentas = 0;
+      const espPorMedio = {
+        EFECTIVO: 0,
+        DEBITO: 0,
+        CREDITO: 0,
+        QR_TRANSFERENCIA: 0,
+        CUENTA_CORRIENTE: 0,
+      };
       ventasTurno.forEach((v) => {
         (v.pagos || []).forEach((p) => {
-          if (p.codigo_medio === 'EFECTIVO') efVentas += Number(p.monto);
+          if (espPorMedio[p.codigo_medio] !== undefined) {
+            espPorMedio[p.codigo_medio] += Number(p.monto);
+          }
         });
       });
       const movs = db.movimientos.filter((m) => m.turno_id === t.id);
       const entradas = movs.filter((m) => m.tipo === 'ENTRADA').reduce((a, b) => a + b.monto, 0);
       const salidas = movs.filter((m) => m.tipo === 'SALIDA').reduce((a, b) => a + b.monto, 0);
 
-      t.esperado_efectivo = t.fondo_inicial + efVentas + entradas - salidas;
-      t.declarado_efectivo = Number(body.declarado_efectivo || 0);
-      t.diferencia_efectivo = t.declarado_efectivo - t.esperado_efectivo;
-      t.diferencia_total = t.diferencia_efectivo;
-      t.estado_cuadre =
-        Math.abs(t.diferencia_efectivo) < 0.01 ? 'EXACTO' : t.diferencia_efectivo > 0 ? 'SOBRANTE' : 'FALTANTE';
+      const espEfectivo = t.fondo_inicial + espPorMedio.EFECTIVO + entradas - salidas;
+      const decEfectivo = Number(body.declarado_efectivo || 0);
+      const decDebito = Number(body.declarado_debito || 0);
+      const decCredito = Number(body.declarado_credito || 0);
+      const decFiado = Number(body.declarado_cuenta_corriente || 0);
+
+      const camposConDiscrepancia = [];
+      if (Math.abs(decEfectivo - espEfectivo) > 0.009) camposConDiscrepancia.push('efectivo');
+      if (Math.abs(decDebito - espPorMedio.DEBITO) > 0.009) camposConDiscrepancia.push('debito');
+      if (Math.abs(decCredito - espPorMedio.CREDITO) > 0.009) camposConDiscrepancia.push('credito');
+      if (Math.abs(decFiado - espPorMedio.CUENTA_CORRIENTE) > 0.009) {
+        camposConDiscrepancia.push('cuenta_corriente');
+      }
+
+      const hayDiscrepancia = camposConDiscrepancia.length > 0;
+      if (body.validar_discrepancia && hayDiscrepancia && !body.forzar_cierre) {
+        return {
+          turno_id: t.id,
+          cerrado: false,
+          requiere_confirmacion_discrepancia: true,
+          aviso: 'Discrepancia',
+          campos_con_discrepancia: camposConDiscrepancia,
+        };
+      }
+
+      t.esperado_efectivo = espEfectivo;
+      t.declarado_efectivo = decEfectivo;
+      t.declarado_debito = decDebito;
+      t.declarado_credito = decCredito;
+      t.declarado_cuenta_corriente = decFiado;
+      t.diferencia_efectivo = decEfectivo - espEfectivo;
+      t.diferencia_total =
+        decEfectivo +
+        decDebito +
+        decCredito +
+        decFiado -
+        (espEfectivo + espPorMedio.DEBITO + espPorMedio.CREDITO + espPorMedio.CUENTA_CORRIENTE);
+      t.estado_cuadre = !hayDiscrepancia
+        ? 'EXACTO'
+        : t.diferencia_total >= 0
+          ? 'SOBRANTE'
+          : 'FALTANTE';
       t.estado = 'CERRADO';
       t.cerrado_en = new Date().toISOString();
 
@@ -423,10 +467,26 @@
         rol_usuario: sessionUser?.rol || 'CAJERO',
         timestamp: new Date().toISOString(),
       });
+      const estadoFinalCierre = hayDiscrepancia ? 'Cerrada con discrepancia' : 'Cerrada balanceada';
+      t.estado_final_cierre = estadoFinalCierre;
       saveDb(db);
       return sessionUser?.rol === 'DUENO' || sessionUser?.rol === 'SOPORTE'
-        ? t
-        : { id: t.id, estado: 'CERRADO', arqueo_ciego_registrado: true };
+        ? {
+            ...t,
+            cerrado: true,
+            requiere_confirmacion_discrepancia: false,
+            estado_final_cierre: estadoFinalCierre,
+            campos_con_discrepancia: camposConDiscrepancia,
+          }
+        : {
+            id: t.id,
+            estado: 'CERRADO',
+            cerrado: true,
+            requiere_confirmacion_discrepancia: false,
+            estado_final_cierre: estadoFinalCierre,
+            campos_con_discrepancia: camposConDiscrepancia,
+            arqueo_ciego_registrado: true,
+          };
     }
 
     if (method === 'GET' && pathname === '/api/turnos/resumen-supervisor') {

@@ -1186,3 +1186,48 @@ label {
 .btn-pass-eye:active {
   transform: translateY(1px);
 }
+
+/* C1 & C3: Validación de discrepancia en cierre (sin signo) y pantalla de resultado */
+.arqueo-field-box {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 2px solid transparent;
+  background: transparent;
+  transition:
+    border-color var(--dur-fast) var(--ease-smooth),
+    background-color var(--dur-fast) var(--ease-smooth),
+    box-shadow var(--dur-fast) var(--ease-smooth);
+}
+
+.arqueo-field-box.has-discrepancia {
+  border-color: var(--primary-top);
+  background: #eadcca;
+  box-shadow: 0 0 0 3px rgba(168, 107, 67, 0.22);
+}
+
+.discrepancia-alert-box {
+  margin-top: 8px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 2px solid var(--primary-top);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+}
+
+.discrepancia-notice-badge {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--brand-title);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.discrepancia-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  width: 100%;
+}

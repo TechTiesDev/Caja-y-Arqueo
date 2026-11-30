@@ -361,5 +361,50 @@ describe('Etapas 2, 3, 4 y 5: Ventas por Rubro, Offline Sync, Arqueo Ciego, Role
     const cierreT2Data = await resCierreT2.json();
     assert.equal(cierreT2Data.esperado_efectivo, 21000);
     assert.equal(cierreT2Data.estado_cuadre, 'EXACTO');
+    assert.equal(cierreT2Data.estado_final_cierre, 'Cerrada balanceada');
+
+    // Validación C1, C2 y C3 sobre Turno 3 (esperado efectivo: $10.000 + $9.000 = $19.000):
+    // 1) Intento con discrepancia en efectivo ($18.000) y validar_discrepancia=true, forzar_cierre=false
+    //    -> No cierra aún, devuelve aviso "Discrepancia", resalta "efectivo" y NO expone signo ni monto.
+    const resPreCierreT3 = await apiRequest('/api/turnos/cerrar-arqueo', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenCajero}` },
+      body: {
+        turno_id: turno3.id,
+        declarado_efectivo: 18000,
+        declarado_debito: 0,
+        declarado_credito: 0,
+        declarado_cuenta_corriente: 0,
+        validar_discrepancia: true,
+        forzar_cierre: false,
+      },
+    });
+    assert.equal(resPreCierreT3.status, 200);
+    const preCierreT3 = await resPreCierreT3.json();
+    assert.equal(preCierreT3.cerrado, false);
+    assert.equal(preCierreT3.requiere_confirmacion_discrepancia, true);
+    assert.equal(preCierreT3.aviso, 'Discrepancia');
+    assert.deepEqual(preCierreT3.campos_con_discrepancia, ['efectivo']);
+    assert.equal(preCierreT3.estado_cuadre, undefined);
+    assert.equal(preCierreT3.diferencia_efectivo, undefined);
+
+    // 2) Acción "Cargar c/Error" (forzar_cierre=true) -> Cierra y devuelve estado_final_cierre = "Cerrada con discrepancia"
+    const resForzarCierreT3 = await apiRequest('/api/turnos/cerrar-arqueo', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenCajero}` },
+      body: {
+        turno_id: turno3.id,
+        declarado_efectivo: 18000,
+        declarado_debito: 0,
+        declarado_credito: 0,
+        declarado_cuenta_corriente: 0,
+        validar_discrepancia: true,
+        forzar_cierre: true,
+      },
+    });
+    assert.equal(resForzarCierreT3.status, 200);
+    const cierreT3 = await resForzarCierreT3.json();
+    assert.equal(cierreT3.cerrado, true);
+    assert.equal(cierreT3.estado_final_cierre, 'Cerrada con discrepancia');
   });
 });

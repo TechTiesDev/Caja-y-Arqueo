@@ -1565,9 +1565,43 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   };
 
-  // Confirmar Cierre de Caja
-  document.getElementById('form-arqueo-ciego').onsubmit = async (e) => {
-    e.preventDefault();
+  // Confirmar Cierre de Caja (C1, C2 y C3)
+  const arqueoInputsMap = {
+    efectivo: 'arq-efectivo',
+    debito: 'arq-debito',
+    credito: 'arq-credito',
+    cuenta_corriente: 'arq-fiado',
+  };
+
+  function setArqueoInputsReadOnly(isReadOnly) {
+    Object.values(arqueoInputsMap).forEach((inputId) => {
+      const el = document.getElementById(inputId);
+      if (el) el.readOnly = isReadOnly;
+    });
+  }
+
+  function clearDiscrepanciaHighlights() {
+    document.querySelectorAll('.arqueo-field-box').forEach((box) => {
+      box.classList.remove('has-discrepancia');
+    });
+  }
+
+  function highlightDiscrepanciaFields(campos = []) {
+    clearDiscrepanciaHighlights();
+    campos.forEach((campo) => {
+      const box = document.querySelector(`.arqueo-field-box[data-campo="${campo}"]`);
+      if (box) box.classList.add('has-discrepancia');
+    });
+  }
+
+  function toggleDiscrepanciaActionPanel(showDiscrepancia) {
+    const wrapConfirm = document.getElementById('wrap-btn-confirmar-cierre');
+    const panelDisc = document.getElementById('panel-discrepancia-cierre');
+    if (wrapConfirm) wrapConfirm.classList.toggle('hidden', showDiscrepancia);
+    if (panelDisc) panelDisc.classList.toggle('hidden', !showDiscrepancia);
+  }
+
+  async function ejecutarCierreArqueo({ forzarCierre = false } = {}) {
     const turnoParaArqueo = (state.turnosEnArqueo && state.turnosEnArqueo[0]) || state.turnoActivo;
     if (!turnoParaArqueo) return showToast('No hay un cierre de turno pendiente.', true);
 
@@ -1576,27 +1610,71 @@ window.addEventListener('DOMContentLoaded', async () => {
         method: 'POST',
         body: JSON.stringify({
           turno_id: turnoParaArqueo.id,
+          fondo_inicial: Number(turnoParaArqueo.fondo_inicial || 0),
           declarado_efectivo: Number(document.getElementById('arq-efectivo').value || 0),
           declarado_debito: Number(document.getElementById('arq-debito').value || 0),
           declarado_credito: Number(document.getElementById('arq-credito').value || 0),
-          declarado_qr: Number(document.getElementById('arq-qr').value || 0),
           declarado_cuenta_corriente: Number(document.getElementById('arq-fiado').value || 0),
+          validar_discrepancia: true,
+          forzar_cierre: Boolean(forzarCierre),
         }),
       });
-      const box = document.getElementById('resultado-arqueo-box');
-      box.classList.remove('hidden');
-      if (res.esperado_efectivo !== undefined) {
-        box.innerHTML = `<strong>Resultado de Cierre:</strong> ${res.estado_cuadre} | Dif. Efectivo: $${res.diferencia_efectivo} | Dif. Total: $${res.diferencia_total}`;
-      } else {
-        box.innerHTML = `<strong>✔ Cierre de caja registrado correctamente.</strong>`;
+
+      // C1: Si existe discrepancia y aún no se confirmó con "Cargar c/Error"
+      if (res.requiere_confirmacion_discrepancia) {
+        highlightDiscrepanciaFields(res.campos_con_discrepancia || []);
+        setArqueoInputsReadOnly(true);
+        toggleDiscrepanciaActionPanel(true);
+        showToast('Discrepancia', true);
+        return;
       }
-      e.target.reset();
-      showToast('✔ Cierre de caja completado.');
+
+      // C3: Mostrar únicamente el estado final: "Cerrada balanceada" o "Cerrada con discrepancia"
+      const estadoFinal =
+        res.estado_final_cierre ||
+        (res.estado_cuadre && res.estado_cuadre !== 'EXACTO'
+          ? 'Cerrada con discrepancia'
+          : 'Cerrada balanceada');
+
+      const box = document.getElementById('resultado-arqueo-box');
+      if (box) {
+        box.classList.remove('hidden');
+        box.innerHTML = `<strong>${estadoFinal}</strong>`;
+      }
+
+      clearDiscrepanciaHighlights();
+      setArqueoInputsReadOnly(false);
+      toggleDiscrepanciaActionPanel(false);
+      document.getElementById('form-arqueo-ciego').reset();
+      showToast(estadoFinal);
       await refreshAll();
     } catch (err) {
       showToast(err.message, true);
     }
+  }
+
+  document.getElementById('form-arqueo-ciego').onsubmit = async (e) => {
+    e.preventDefault();
+    await ejecutarCierreArqueo({ forzarCierre: false });
   };
+
+  const btnCargarConError = document.getElementById('btn-cargar-con-error');
+  if (btnCargarConError) {
+    btnCargarConError.onclick = async () => {
+      await ejecutarCierreArqueo({ forzarCierre: true });
+    };
+  }
+
+  const btnModificarImportes = document.getElementById('btn-modificar-importes');
+  if (btnModificarImportes) {
+    btnModificarImportes.onclick = () => {
+      // C1.4 y C1.5: Habilita la edición conservando intactos los datos ya cargados
+      setArqueoInputsReadOnly(false);
+      toggleDiscrepanciaActionPanel(false);
+      const firstDiscInput = document.querySelector('.arqueo-field-box.has-discrepancia input');
+      if (firstDiscInput) firstDiscInput.focus();
+    };
+  }
 
   document.getElementById('btn-sup-abrir-cajon').onclick = async () => {
     try {
