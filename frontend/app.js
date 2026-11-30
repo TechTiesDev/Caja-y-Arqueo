@@ -1676,18 +1676,6 @@ window.addEventListener('DOMContentLoaded', async () => {
     };
   }
 
-  document.getElementById('btn-sup-abrir-cajon').onclick = async () => {
-    try {
-      await apiFetch('/api/auditoria/apertura-cajon', {
-        method: 'POST',
-        body: JSON.stringify({ terminal: 'CAJA-01', motivo: 'Apertura autorizada por Supervisor' }),
-      });
-      showToast('Apertura de cajón registrada.');
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  };
-
   document.getElementById('filtro-empleado').onchange = loadDashboardVivo;
   document.getElementById('filtro-rubro').onchange = loadDashboardVivo;
   document.getElementById('btn-limpiar-filtros').onclick = () => {
