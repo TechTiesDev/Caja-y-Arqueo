@@ -570,7 +570,18 @@
     }
 
     if (method === 'GET' && pathname === '/api/analitica/dashboard') {
-      const ventasActivas = db.ventas.filter((v) => v.empresa_id === empresaId && v.estado === 'COMPLETADA');
+      const periodo = urlObj.searchParams.get('periodo') || '';
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const weekAgoStr = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+      const todasVentas = db.ventas.filter((v) => v.empresa_id === empresaId && v.estado === 'COMPLETADA');
+      const ventasActivas = todasVentas.filter((v) => {
+        const f = String(v.fecha_venta || '').slice(0, 10);
+        if (periodo === 'diario') return f === todayStr;
+        if (periodo === 'semanal') return f >= weekAgoStr;
+        if (periodo === 'mensual') return f.slice(0, 7) === todayStr.slice(0, 7);
+        if (periodo === 'anual') return f.slice(0, 4) === todayStr.slice(0, 4);
+        return true;
+      });
       const recaudacion = ventasActivas.reduce((a, v) => a + v.monto_total, 0);
       const tickets = ventasActivas.length;
       const promedio = tickets > 0 ? Math.round(recaudacion / tickets) : 0;
@@ -656,6 +667,22 @@
           };
         });
 
+      const porMesMap = new Map();
+      const porAnioMap = new Map();
+      todasVentas.forEach((v) => {
+        const f = String(v.fecha_venta || todayStr).slice(0, 10);
+        const mes = f.slice(0, 7);
+        const anio = f.slice(0, 4);
+        const mCur = porMesMap.get(mes) || { mes, cantidad_tickets: 0, total_vendido: 0 };
+        mCur.cantidad_tickets += 1;
+        mCur.total_vendido += Number(v.monto_total || 0);
+        porMesMap.set(mes, mCur);
+        const aCur = porAnioMap.get(anio) || { anio, cantidad_tickets: 0, total_vendido: 0 };
+        aCur.cantidad_tickets += 1;
+        aCur.total_vendido += Number(v.monto_total || 0);
+        porAnioMap.set(anio, aCur);
+      });
+
       return {
         kpis: {
           recaudacion_total: recaudacion,
@@ -668,7 +695,10 @@
         ventas_por_rubro: rubrosStats,
         ventas_por_medio_pago: mediosStats,
         ventas_por_hora: [{ franja_horaria: `${new Date().getHours()}:00`, cantidad_tickets: tickets, total_vendido: recaudacion }],
-        ventas_por_dia: [{ fecha: new Date().toISOString().slice(0, 10), dia_semana: 'Hoy', cantidad_tickets: tickets, total_vendido: recaudacion }],
+        ventas_por_dia: [{ fecha: todayStr, dia_semana: 'Hoy', cantidad_tickets: tickets, total_vendido: recaudacion }],
+        ventas_por_semana: [{ semana: `${todayStr.slice(0, 4)}-Actual`, desde: weekAgoStr, hasta: todayStr, cantidad_tickets: tickets, total_vendido: recaudacion }],
+        ventas_por_mes: Array.from(porMesMap.values()),
+        ventas_por_anio: Array.from(porAnioMap.values()),
         historial_arqueos: db.turnos.filter((t) => t.empresa_id === empresaId),
       };
     }

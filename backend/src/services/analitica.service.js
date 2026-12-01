@@ -1,8 +1,14 @@
 const { getDb, DEFAULT_EMPRESA_ID } = require('../db/database');
 const { calcularSaldosEsperadosTurno } = require('./turnos.service');
 
+function getPeriodStartDate(daysAgo) {
+  const d = new Date(Date.now() - daysAgo * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+
 function buildWhereClause({
   empresa_id = DEFAULT_EMPRESA_ID,
+  periodo = null,
   fecha = null,
   fecha_desde = null,
   fecha_hasta = null,
@@ -13,7 +19,20 @@ function buildWhereClause({
   const conditions = ["v.estado = 'COMPLETADA'", 'v.empresa_id = ?'];
   const params = [empresa_id];
 
-  if (fecha) {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  if (periodo === 'diario') {
+    conditions.push('substr(v.fecha_venta, 1, 10) = ?');
+    params.push(todayStr);
+  } else if (periodo === 'semanal') {
+    conditions.push('substr(v.fecha_venta, 1, 10) >= ?');
+    params.push(getPeriodStartDate(6));
+  } else if (periodo === 'mensual') {
+    conditions.push('substr(v.fecha_venta, 1, 7) = ?');
+    params.push(todayStr.slice(0, 7));
+  } else if (periodo === 'anual') {
+    conditions.push('substr(v.fecha_venta, 1, 4) = ?');
+    params.push(todayStr.slice(0, 4));
+  } else if (fecha) {
     conditions.push('substr(v.fecha_venta, 1, 10) = ?');
     params.push(fecha);
   } else {
@@ -199,6 +218,57 @@ function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
     total_vendido: Math.round(Number(d.total_vendido) * 100) / 100,
   }));
 
+  // Series históricas globales por empresa/filtros sin restricción de período corto para comparativas semanal/mensual/anual
+  const { whereSql: whereHistSql, params: paramsHist } = buildWhereClause({
+    ...filtros,
+    empresa_id: empresaId,
+    periodo: null,
+  });
+
+  const ventasPorSemana = db
+    .prepare(`
+      SELECT
+        strftime('%Y-S%W', v.fecha_venta) AS semana,
+        MIN(substr(v.fecha_venta, 1, 10)) AS desde,
+        MAX(substr(v.fecha_venta, 1, 10)) AS hasta,
+        COUNT(v.id) AS cantidad_tickets,
+        ROUND(COALESCE(SUM(v.monto_total), 0), 2) AS total_vendido
+      FROM ventas v
+      WHERE ${whereHistSql}
+      GROUP BY strftime('%Y-S%W', v.fecha_venta)
+      ORDER BY semana DESC
+      LIMIT 24
+    `)
+    .all(...paramsHist);
+
+  const ventasPorMes = db
+    .prepare(`
+      SELECT
+        substr(v.fecha_venta, 1, 7) AS mes,
+        COUNT(v.id) AS cantidad_tickets,
+        ROUND(COALESCE(SUM(v.monto_total), 0), 2) AS total_vendido
+      FROM ventas v
+      WHERE ${whereHistSql}
+      GROUP BY substr(v.fecha_venta, 1, 7)
+      ORDER BY mes DESC
+      LIMIT 24
+    `)
+    .all(...paramsHist);
+
+  const ventasPorAnio = db
+    .prepare(`
+      SELECT
+        substr(v.fecha_venta, 1, 4) AS anio,
+        COUNT(v.id) AS cantidad_tickets,
+        ROUND(COALESCE(SUM(v.monto_total), 0), 2) AS total_vendido
+      FROM ventas v
+      WHERE ${whereHistSql}
+      GROUP BY substr(v.fecha_venta, 1, 4)
+      ORDER BY anio DESC
+      LIMIT 10
+    `)
+    .all(...paramsHist);
+
   const historialArqueos = db
     .prepare(`
       SELECT
@@ -232,6 +302,9 @@ function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
     ventas_por_medio_pago: ventasPorMedioPago,
     ventas_por_hora: ventasPorHora,
     ventas_por_dia: ventasPorDia,
+    ventas_por_semana: ventasPorSemana,
+    ventas_por_mes: ventasPorMes,
+    ventas_por_anio: ventasPorAnio,
     historial_arqueos: historialArqueos,
   };
 }

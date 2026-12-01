@@ -447,6 +447,7 @@ async function handleRequest(req, res) {
       const actor = requirePermission(req, 'VER_REPORTES_Y_DASHBOARD_VIVO', { db });
       const filtros = {
         empresa_id: actor.empresa_id,
+        periodo: url.searchParams.get('periodo') || null,
         fecha: url.searchParams.get('fecha') || null,
         fecha_desde: url.searchParams.get('fecha_desde') || null,
         fecha_hasta: url.searchParams.get('fecha_hasta') || null,
@@ -463,6 +464,7 @@ async function handleRequest(req, res) {
       const formato = url.searchParams.get('formato') || 'excel';
       const filtros = {
         empresa_id: actor.empresa_id,
+        periodo: url.searchParams.get('periodo') || null,
         fecha: url.searchParams.get('fecha') || null,
         turno_id: url.searchParams.get('turno_id') || null,
         cajero_id: url.searchParams.get('cajero_id') || null,

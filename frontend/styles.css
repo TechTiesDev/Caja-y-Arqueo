@@ -1231,3 +1231,15 @@ label {
   gap: 12px;
   width: 100%;
 }
+
+.period-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.period-tabs .btn-outline-sm.active {
+  background: linear-gradient(180deg, var(--primary-top) 0%, var(--primary-bottom) 100%);
+  color: #fffaf5;
+  border-color: var(--primary-lip);
+}

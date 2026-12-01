@@ -245,6 +245,19 @@ describe('Etapas 2, 3, 4 y 5: Ventas por Rubro, Offline Sync, Arqueo Ciego, Role
     assert.ok(dash.rendimiento_empleados.length >= 1);
     assert.ok(dash.ventas_por_rubro.length >= 6);
     assert.equal(dash.ventas_por_medio_pago.length, 5);
+    assert.ok(Array.isArray(dash.ventas_por_semana) && dash.ventas_por_semana.length >= 1);
+    assert.ok(Array.isArray(dash.ventas_por_mes) && dash.ventas_por_mes.length >= 1);
+    assert.ok(Array.isArray(dash.ventas_por_anio) && dash.ventas_por_anio.length >= 1);
+
+    // Filtro por período (diario, semanal, mensual, anual)
+    for (const p of ['diario', 'semanal', 'mensual', 'anual']) {
+      const resP = await apiRequest(`/api/analitica/dashboard?periodo=${p}`, {
+        headers: { Authorization: `Bearer ${tokenDueno}` },
+      });
+      assert.equal(resP.status, 200);
+      const dP = await resP.json();
+      assert.equal(dP.kpis.recaudacion_total, 18500);
+    }
 
     // Exportación a Excel (.csv)
     const resExcel = await apiRequest('/api/analitica/exportar?formato=excel', {

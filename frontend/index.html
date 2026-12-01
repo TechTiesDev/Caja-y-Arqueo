@@ -421,6 +421,13 @@
         </div>
 
         <div class="filters-bar">
+          <select id="filtro-periodo">
+            <option value="">Histórico Completo</option>
+            <option value="diario">Diario (Hoy)</option>
+            <option value="semanal">Semanal (7 días)</option>
+            <option value="mensual">Mensual (Mes actual)</option>
+            <option value="anual">Anual (Año actual)</option>
+          </select>
           <select id="filtro-empleado">
             <option value="">Todos los Empleados</option>
           </select>
@@ -492,9 +499,15 @@
             <tbody id="tbody-horas"></tbody>
           </table>
 
-          <h2 class="mt-16">Ventas por Día</h2>
-          <table class="data-table">
-            <thead>
+          <h2 class="mt-16">Análisis Diario / Semanal / Mensual / Anual</h2>
+          <div class="period-tabs mt-12" id="dashboard-period-tabs">
+            <button type="button" class="btn-outline-sm active" data-period-tab="diario">Diario</button>
+            <button type="button" class="btn-outline-sm" data-period-tab="semanal">Semanal</button>
+            <button type="button" class="btn-outline-sm" data-period-tab="mensual">Mensual</button>
+            <button type="button" class="btn-outline-sm" data-period-tab="anual">Anual</button>
+          </div>
+          <table class="data-table mt-12">
+            <thead id="thead-periodo-analisis">
               <tr>
                 <th>Fecha</th>
                 <th>Día</th>

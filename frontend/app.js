@@ -1141,14 +1141,17 @@ function populateDashboardFilters() {
 async function loadDashboardVivo() {
   const rol = state.usuario?.rol;
   if ((rol !== 'DUENO' && rol !== 'SOPORTE') || !isOnline()) return;
+  const periodo = document.getElementById('filtro-periodo')?.value || '';
   const cajeroId = document.getElementById('filtro-empleado').value;
   const rubroId = document.getElementById('filtro-rubro').value;
   const qs = new URLSearchParams();
+  if (periodo) qs.set('periodo', periodo);
   if (cajeroId) qs.set('cajero_id', cajeroId);
   if (rubroId) qs.set('rubro_id', rubroId);
 
   try {
     const d = await apiFetch(`/api/analitica/dashboard?${qs.toString()}`);
+    state.lastDashboardData = d;
     document.getElementById('kpi-recaudacion').textContent = `$${d.kpis.recaudacion_total.toLocaleString('es-AR')}`;
     document.getElementById('kpi-efectivo-cajon').textContent = `$${d.kpis.efectivo_en_cajon_actual.toLocaleString('es-AR')}`;
     document.getElementById('kpi-digital').textContent = `$${d.kpis.ingresos_digitales_turnos_abiertos.toLocaleString('es-AR')}`;
@@ -1188,9 +1191,7 @@ async function loadDashboardVivo() {
       .map((h) => `<tr><td>${h.franja_horaria}</td><td>${h.cantidad_tickets}</td><td>$${h.total_vendido.toLocaleString('es-AR')}</td></tr>`)
       .join('');
 
-    document.getElementById('tbody-dias').innerHTML = d.ventas_por_dia
-      .map((dia) => `<tr><td>${dia.fecha}</td><td>${dia.dia_semana}</td><td>${dia.cantidad_tickets}</td><td>$${dia.total_vendido.toLocaleString('es-AR')}</td></tr>`)
-      .join('');
+    renderPeriodoAnalisisTabla(state.dashboardPeriodTab || 'diario');
 
     document.getElementById('tbody-arqueos').innerHTML = d.historial_arqueos
       .map((a) => {
@@ -1208,6 +1209,66 @@ async function loadDashboardVivo() {
   } catch {
     // Silencioso
   }
+}
+
+function renderPeriodoAnalisisTabla(tab = 'diario') {
+  const d = state.lastDashboardData;
+  const thead = document.getElementById('thead-periodo-analisis');
+  const tbody = document.getElementById('tbody-dias');
+  if (!d || !thead || !tbody) return;
+
+  if (tab === 'semanal') {
+    thead.innerHTML = '<tr><th>Semana</th><th>Rango</th><th>Tickets</th><th>Total ($)</th></tr>';
+    const rows = d.ventas_por_semana || [];
+    tbody.innerHTML = rows.length
+      ? rows
+          .map(
+            (s) =>
+              `<tr><td>${s.semana}</td><td>${s.desde} a ${s.hasta}</td><td>${s.cantidad_tickets}</td><td>$${Number(s.total_vendido).toLocaleString('es-AR')}</td></tr>`
+          )
+          .join('')
+      : '<tr><td colspan="4" class="muted-note">Sin datos semanales.</td></tr>';
+    return;
+  }
+
+  if (tab === 'mensual') {
+    thead.innerHTML = '<tr><th>Mes</th><th>Tickets</th><th>Total ($)</th></tr>';
+    const rows = d.ventas_por_mes || [];
+    tbody.innerHTML = rows.length
+      ? rows
+          .map(
+            (m) =>
+              `<tr><td>${m.mes}</td><td>${m.cantidad_tickets}</td><td>$${Number(m.total_vendido).toLocaleString('es-AR')}</td></tr>`
+          )
+          .join('')
+      : '<tr><td colspan="3" class="muted-note">Sin datos mensuales.</td></tr>';
+    return;
+  }
+
+  if (tab === 'anual') {
+    thead.innerHTML = '<tr><th>Año</th><th>Tickets</th><th>Total ($)</th></tr>';
+    const rows = d.ventas_por_anio || [];
+    tbody.innerHTML = rows.length
+      ? rows
+          .map(
+            (a) =>
+              `<tr><td>${a.anio}</td><td>${a.cantidad_tickets}</td><td>$${Number(a.total_vendido).toLocaleString('es-AR')}</td></tr>`
+          )
+          .join('')
+      : '<tr><td colspan="3" class="muted-note">Sin datos anuales.</td></tr>';
+    return;
+  }
+
+  thead.innerHTML = '<tr><th>Fecha</th><th>Día</th><th>Tickets</th><th>Total ($)</th></tr>';
+  const rows = d.ventas_por_dia || [];
+  tbody.innerHTML = rows.length
+    ? rows
+        .map(
+          (dia) =>
+            `<tr><td>${dia.fecha}</td><td>${dia.dia_semana}</td><td>${dia.cantidad_tickets}</td><td>$${Number(dia.total_vendido).toLocaleString('es-AR')}</td></tr>`
+        )
+        .join('')
+    : '<tr><td colspan="4" class="muted-note">Sin datos diarios.</td></tr>';
 }
 
 /* SECCIONES INDEPENDIENTES: CATÁLOGO, PERSONAL Y AUDITORÍA */
@@ -1676,9 +1737,32 @@ window.addEventListener('DOMContentLoaded', async () => {
     };
   }
 
+  const filtroPeriodo = document.getElementById('filtro-periodo');
+  if (filtroPeriodo) {
+    filtroPeriodo.onchange = () => {
+      if (filtroPeriodo.value) {
+        state.dashboardPeriodTab = filtroPeriodo.value;
+        document.querySelectorAll('#dashboard-period-tabs [data-period-tab]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.periodTab === filtroPeriodo.value);
+        });
+      }
+      loadDashboardVivo();
+    };
+  }
+  document.querySelectorAll('#dashboard-period-tabs [data-period-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      const tab = btn.dataset.periodTab;
+      state.dashboardPeriodTab = tab;
+      document.querySelectorAll('#dashboard-period-tabs [data-period-tab]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.periodTab === tab);
+      });
+      renderPeriodoAnalisisTabla(tab);
+    };
+  });
   document.getElementById('filtro-empleado').onchange = loadDashboardVivo;
   document.getElementById('filtro-rubro').onchange = loadDashboardVivo;
   document.getElementById('btn-limpiar-filtros').onclick = () => {
+    if (filtroPeriodo) filtroPeriodo.value = '';
     document.getElementById('filtro-empleado').value = '';
     document.getElementById('filtro-rubro').value = '';
     loadDashboardVivo();

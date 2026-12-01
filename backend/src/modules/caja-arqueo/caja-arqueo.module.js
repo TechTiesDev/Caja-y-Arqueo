@@ -210,6 +210,7 @@ const cajaArqueoModule = {
       handler: ({ db, actor, query }) => {
         const dashboard = obtenerDashboardEnVivo(db, {
           empresa_id: actor.empresa_id,
+          periodo: query.get('periodo') || null,
           fecha: query.get('fecha') || null,
           fecha_desde: query.get('fecha_desde') || null,
           fecha_hasta: query.get('fecha_hasta') || null,
