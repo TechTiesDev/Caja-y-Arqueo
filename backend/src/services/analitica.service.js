@@ -1,4 +1,4 @@
-const { getDb, DEFAULT_EMPRESA_ID } = require('../db/database');
+const { getDb, getDefaultEmpresaId } = require('../db/database');
 const { calcularSaldosEsperadosTurno } = require('./turnos.service');
 
 function getPeriodStartDate(daysAgo) {
@@ -6,42 +6,67 @@ function getPeriodStartDate(daysAgo) {
   return d.toISOString().slice(0, 10);
 }
 
-function buildWhereClause({
-  empresa_id = DEFAULT_EMPRESA_ID,
-  periodo = null,
-  fecha = null,
-  fecha_desde = null,
-  fecha_hasta = null,
-  turno_id = null,
-  cajero_id = null,
-  rubro_id = null,
-}) {
+function sqlDateExpressions(isPostgres) {
+  if (isPostgres) {
+    return {
+      dayExpr: "to_char(v.fecha_venta AT TIME ZONE 'UTC', 'YYYY-MM-DD')",
+      monthExpr: "to_char(v.fecha_venta AT TIME ZONE 'UTC', 'YYYY-MM')",
+      yearExpr: "to_char(v.fecha_venta AT TIME ZONE 'UTC', 'YYYY')",
+      hourBucketExpr: "to_char(v.fecha_venta AT TIME ZONE 'UTC', 'HH24')",
+      dowExpr: "EXTRACT(DOW FROM (v.fecha_venta AT TIME ZONE 'UTC'))::int",
+      weekExpr: `to_char(v.fecha_venta AT TIME ZONE 'UTC', 'IYYY-"S"IW')`,
+    };
+  }
+  return {
+    dayExpr: 'substr(v.fecha_venta, 1, 10)',
+    monthExpr: 'substr(v.fecha_venta, 1, 7)',
+    yearExpr: 'substr(v.fecha_venta, 1, 4)',
+    hourBucketExpr: 'substr(v.fecha_venta, 12, 2)',
+    dowExpr: "CAST(strftime('%w', v.fecha_venta) AS INTEGER)",
+    weekExpr: "strftime('%Y-S%W', v.fecha_venta)",
+  };
+}
+
+function buildWhereClause(
+  isPostgres,
+  {
+    empresa_id,
+    periodo = null,
+    fecha = null,
+    fecha_desde = null,
+    fecha_hasta = null,
+    turno_id = null,
+    cajero_id = null,
+    rubro_id = null,
+  }
+) {
+  const { dayExpr, monthExpr, yearExpr } = sqlDateExpressions(isPostgres);
   const conditions = ["v.estado = 'COMPLETADA'", 'v.empresa_id = ?'];
   const params = [empresa_id];
 
   const todayStr = new Date().toISOString().slice(0, 10);
   if (periodo === 'diario') {
-    conditions.push('substr(v.fecha_venta, 1, 10) = ?');
+    conditions.push(`${dayExpr} = ?`);
     params.push(todayStr);
   } else if (periodo === 'semanal') {
-    conditions.push('substr(v.fecha_venta, 1, 10) >= ?');
+    conditions.push(`${dayExpr} >= ?`);
     params.push(getPeriodStartDate(6));
   } else if (periodo === 'mensual') {
-    conditions.push('substr(v.fecha_venta, 1, 7) = ?');
+    conditions.push(`${monthExpr} = ?`);
     params.push(todayStr.slice(0, 7));
   } else if (periodo === 'anual') {
-    conditions.push('substr(v.fecha_venta, 1, 4) = ?');
+    conditions.push(`${yearExpr} = ?`);
     params.push(todayStr.slice(0, 4));
   } else if (fecha) {
-    conditions.push('substr(v.fecha_venta, 1, 10) = ?');
+    conditions.push(`${dayExpr} = ?`);
     params.push(fecha);
   } else {
     if (fecha_desde) {
-      conditions.push('substr(v.fecha_venta, 1, 10) >= ?');
+      conditions.push(`${dayExpr} >= ?`);
       params.push(fecha_desde);
     }
     if (fecha_hasta) {
-      conditions.push('substr(v.fecha_venta, 1, 10) <= ?');
+      conditions.push(`${dayExpr} <= ?`);
       params.push(fecha_hasta);
     }
   }
@@ -69,54 +94,58 @@ function buildWhereClause({
   };
 }
 
-function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
-  const empresaId = filtros.empresa_id || DEFAULT_EMPRESA_ID;
-  const { whereSql, params } = buildWhereClause({ ...filtros, empresa_id: empresaId });
+async function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
+  const empresaId = filtros.empresa_id || getDefaultEmpresaId(db);
+  const { dayExpr, monthExpr, yearExpr, hourBucketExpr, dowExpr, weekExpr } = sqlDateExpressions(
+    Boolean(db.isPostgres)
+  );
+  const { whereSql, params } = buildWhereClause(Boolean(db.isPostgres), {
+    ...filtros,
+    empresa_id: empresaId,
+  });
 
-  const kpisRow = db
-    .prepare(`
-      SELECT
-        COUNT(v.id) AS cantidad_tickets,
-        COALESCE(SUM(v.monto_total), 0) AS recaudacion_total,
-        COALESCE(SUM(v.cantidad_total_articulos), 0) AS unidades_vendidas,
-        COALESCE(AVG(v.monto_total), 0) AS ticket_promedio
-      FROM ventas v
-      WHERE ${whereSql}
-    `)
-    .get(...params);
+  const kpisRow = await db.get(
+    `SELECT
+       COUNT(v.id) AS cantidad_tickets,
+       COALESCE(SUM(v.monto_total), 0) AS recaudacion_total,
+       COALESCE(SUM(v.cantidad_total_articulos), 0) AS unidades_vendidas,
+       COALESCE(AVG(v.monto_total), 0) AS ticket_promedio
+     FROM ventas v
+     WHERE ${whereSql}`,
+    params
+  );
 
-  const turnosAbiertos = db
-    .prepare(
-      "SELECT id FROM turnos_caja WHERE empresa_id = ? AND estado = 'ABIERTO' ORDER BY abierto_en DESC"
-    )
-    .all(empresaId);
+  const turnosAbiertos = await db.all(
+    "SELECT id FROM turnos_caja WHERE empresa_id = ? AND estado = 'ABIERTO' ORDER BY abierto_en DESC",
+    [empresaId]
+  );
 
   let efectivoTotalEnCajones = 0;
   let digitalTotalEnTurnosAbiertos = 0;
-  const detalleCajasAbiertas = turnosAbiertos.map((t) => {
-    const s = calcularSaldosEsperadosTurno(db, t.id, empresaId);
+  const detalleCajasAbiertas = [];
+  for (const t of turnosAbiertos) {
+    const s = await calcularSaldosEsperadosTurno(db, t.id, empresaId);
     efectivoTotalEnCajones += s.esperado_efectivo;
     digitalTotalEnTurnosAbiertos += s.esperado_digital_total;
-    return s;
-  });
+    detalleCajasAbiertas.push(s);
+  }
 
-  const totalGeneral = Number(kpisRow.recaudacion_total || 0);
-  const porEmpleadoRaw = db
-    .prepare(`
-      SELECT
-        u.id AS cajero_id,
-        u.nombre AS cajero_nombre,
-        COUNT(v.id) AS cantidad_tickets,
-        COALESCE(SUM(v.monto_total), 0) AS total_vendido,
-        COALESCE(AVG(v.monto_total), 0) AS ticket_promedio
-      FROM usuarios u
-      LEFT JOIN ventas v ON v.cajero_id = u.id AND (${whereSql})
-      WHERE u.empresa_id = ? AND u.rol IN ('CAJERO', 'SUPERVISOR', 'DUENO') AND u.activo = 1
-      GROUP BY u.id, u.nombre
-      HAVING COUNT(v.id) > 0 OR u.rol = 'CAJERO'
-      ORDER BY total_vendido DESC
-    `)
-    .all(...params, empresaId);
+  const totalGeneral = Number(kpisRow?.recaudacion_total || 0);
+  const porEmpleadoRaw = await db.all(
+    `SELECT
+       u.id AS cajero_id,
+       u.nombre AS cajero_nombre,
+       COUNT(v.id) AS cantidad_tickets,
+       COALESCE(SUM(v.monto_total), 0) AS total_vendido,
+       COALESCE(AVG(v.monto_total), 0) AS ticket_promedio
+     FROM usuarios u
+     LEFT JOIN ventas v ON v.cajero_id = u.id AND (${whereSql})
+     WHERE u.empresa_id = ? AND u.rol IN ('CAJERO', 'SUPERVISOR', 'DUENO') AND u.activo = TRUE
+     GROUP BY u.id, u.nombre, u.rol
+     HAVING COUNT(v.id) > 0 OR u.rol = 'CAJERO'
+     ORDER BY total_vendido DESC`,
+    [...params, empresaId]
+  );
 
   const rendimientoEmpleados = porEmpleadoRaw.map((emp) => ({
     cajero_id: emp.cajero_id,
@@ -128,22 +157,21 @@ function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
       totalGeneral > 0 ? Math.round((Number(emp.total_vendido) / totalGeneral) * 10000) / 100 : 0,
   }));
 
-  const ventasPorRubroRaw = db
-    .prepare(`
-      SELECT
-        r.id AS rubro_id,
-        r.nombre AS rubro_nombre,
-        r.color_hex,
-        COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN lvr.cantidad ELSE 0 END), 0) AS unidades,
-        COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN lvr.subtotal ELSE 0 END), 0) AS total_vendido
-      FROM rubros r
-      LEFT JOIN lineas_venta_rubro lvr ON lvr.rubro_id = r.id
-      LEFT JOIN ventas v ON v.id = lvr.venta_id AND (${whereSql})
-      WHERE r.empresa_id = ? AND r.activo = 1
-      GROUP BY r.id, r.nombre, r.color_hex
-      ORDER BY total_vendido DESC
-    `)
-    .all(...params, empresaId);
+  const ventasPorRubroRaw = await db.all(
+    `SELECT
+       r.id AS rubro_id,
+       r.nombre AS rubro_nombre,
+       r.color_hex,
+       COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN lvr.cantidad ELSE 0 END), 0) AS unidades,
+       COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN lvr.subtotal ELSE 0 END), 0) AS total_vendido
+     FROM rubros r
+     LEFT JOIN lineas_venta_rubro lvr ON lvr.rubro_id = r.id
+     LEFT JOIN ventas v ON v.id = lvr.venta_id AND (${whereSql})
+     WHERE r.empresa_id = ? AND r.activo = TRUE
+     GROUP BY r.id, r.nombre, r.color_hex
+     ORDER BY total_vendido DESC`,
+    [...params, empresaId]
+  );
 
   const sumaRubros = ventasPorRubroRaw.reduce((acc, r) => acc + Number(r.total_vendido), 0);
   const ventasPorRubro = ventasPorRubroRaw.map((r) => ({
@@ -155,22 +183,22 @@ function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
     porcentaje: sumaRubros > 0 ? Math.round((Number(r.total_vendido) / sumaRubros) * 10000) / 100 : 0,
   }));
 
-  const ventasPorMedioRaw = db
-    .prepare(`
-      SELECT
-        mp.id AS medio_id,
-        mp.codigo,
-        mp.nombre AS medio_nombre,
-        COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN pv.monto ELSE 0 END), 0) AS total_ingresado,
-        COUNT(DISTINCT CASE WHEN v.id IS NOT NULL THEN pv.venta_id ELSE NULL END) AS cantidad_operaciones
-      FROM medios_pago mp
-      LEFT JOIN pagos_venta pv ON pv.medio_pago_id = mp.id
-      LEFT JOIN ventas v ON v.id = pv.venta_id AND (${whereSql})
-      WHERE mp.empresa_id = ? AND mp.activo = 1
-      GROUP BY mp.id, mp.codigo, mp.nombre
-      ORDER BY mp.orden ASC
-    `)
-    .all(...params, empresaId);
+  const ventasPorMedioRaw = await db.all(
+    `SELECT
+       mp.id AS medio_id,
+       mp.codigo,
+       mp.nombre AS medio_nombre,
+       mp.orden,
+       COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN pv.monto ELSE 0 END), 0) AS total_ingresado,
+       COUNT(DISTINCT CASE WHEN v.id IS NOT NULL THEN pv.venta_id ELSE NULL END) AS cantidad_operaciones
+     FROM medios_pago mp
+     LEFT JOIN pagos_venta pv ON pv.medio_pago_id = mp.id
+     LEFT JOIN ventas v ON v.id = pv.venta_id AND (${whereSql})
+     WHERE mp.empresa_id = ? AND mp.activo = TRUE
+     GROUP BY mp.id, mp.codigo, mp.nombre, mp.orden
+     ORDER BY mp.orden ASC`,
+    [...params, empresaId]
+  );
 
   const ventasPorMedioPago = ventasPorMedioRaw.map((m) => ({
     medio_id: m.medio_id,
@@ -182,107 +210,126 @@ function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
       totalGeneral > 0 ? Math.round((Number(m.total_ingresado) / totalGeneral) * 10000) / 100 : 0,
   }));
 
-  const ventasPorHora = db
-    .prepare(`
-      SELECT
-        substr(v.fecha_venta, 12, 2) || ':00' AS franja_horaria,
-        COUNT(v.id) AS cantidad_tickets,
-        COALESCE(SUM(v.monto_total), 0) AS total_vendido
-      FROM ventas v
-      WHERE ${whereSql}
-      GROUP BY substr(v.fecha_venta, 12, 2)
-      ORDER BY franja_horaria ASC
-    `)
-    .all(...params);
+  const ventasPorHoraRaw = await db.all(
+    `SELECT
+       (${hourBucketExpr}) || ':00' AS franja_horaria,
+       COUNT(v.id) AS cantidad_tickets,
+       COALESCE(SUM(v.monto_total), 0) AS total_vendido
+     FROM ventas v
+     WHERE ${whereSql}
+     GROUP BY ${hourBucketExpr}
+     ORDER BY franja_horaria ASC`,
+    params
+  );
+
+  const ventasPorHora = ventasPorHoraRaw.map((h) => ({
+    franja_horaria: h.franja_horaria,
+    cantidad_tickets: Number(h.cantidad_tickets),
+    total_vendido: Math.round(Number(h.total_vendido) * 100) / 100,
+  }));
 
   const nombresDia = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-  const ventasPorDiaRaw = db
-    .prepare(`
-      SELECT
-        substr(v.fecha_venta, 1, 10) AS fecha,
-        CAST(strftime('%w', v.fecha_venta) AS INTEGER) AS dia_semana_num,
-        COUNT(v.id) AS cantidad_tickets,
-        COALESCE(SUM(v.monto_total), 0) AS total_vendido
-      FROM ventas v
-      WHERE ${whereSql}
-      GROUP BY substr(v.fecha_venta, 1, 10)
-      ORDER BY fecha DESC
-      LIMIT 90
-    `)
-    .all(...params);
+  const ventasPorDiaRaw = await db.all(
+    `SELECT
+       ${dayExpr} AS fecha,
+       ${dowExpr} AS dia_semana_num,
+       COUNT(v.id) AS cantidad_tickets,
+       COALESCE(SUM(v.monto_total), 0) AS total_vendido
+     FROM ventas v
+     WHERE ${whereSql}
+     GROUP BY ${dayExpr}, ${dowExpr}
+     ORDER BY fecha DESC
+     LIMIT 90`,
+    params
+  );
 
   const ventasPorDia = ventasPorDiaRaw.map((d) => ({
     fecha: d.fecha,
-    dia_semana: nombresDia[d.dia_semana_num] || 'Día',
+    dia_semana: nombresDia[Number(d.dia_semana_num)] || 'Día',
     cantidad_tickets: Number(d.cantidad_tickets),
     total_vendido: Math.round(Number(d.total_vendido) * 100) / 100,
   }));
 
-  // Series históricas globales por empresa/filtros sin restricción de período corto para comparativas semanal/mensual/anual
-  const { whereSql: whereHistSql, params: paramsHist } = buildWhereClause({
+  const { whereSql: whereHistSql, params: paramsHist } = buildWhereClause(Boolean(db.isPostgres), {
     ...filtros,
     empresa_id: empresaId,
     periodo: null,
   });
 
-  const ventasPorSemana = db
-    .prepare(`
-      SELECT
-        strftime('%Y-S%W', v.fecha_venta) AS semana,
-        MIN(substr(v.fecha_venta, 1, 10)) AS desde,
-        MAX(substr(v.fecha_venta, 1, 10)) AS hasta,
-        COUNT(v.id) AS cantidad_tickets,
-        ROUND(COALESCE(SUM(v.monto_total), 0), 2) AS total_vendido
-      FROM ventas v
-      WHERE ${whereHistSql}
-      GROUP BY strftime('%Y-S%W', v.fecha_venta)
-      ORDER BY semana DESC
-      LIMIT 24
-    `)
-    .all(...paramsHist);
+  const ventasPorSemanaRaw = await db.all(
+    `SELECT
+       ${weekExpr} AS semana,
+       MIN(${dayExpr}) AS desde,
+       MAX(${dayExpr}) AS hasta,
+       COUNT(v.id) AS cantidad_tickets,
+       ROUND(COALESCE(SUM(v.monto_total), 0), 2) AS total_vendido
+     FROM ventas v
+     WHERE ${whereHistSql}
+     GROUP BY ${weekExpr}
+     ORDER BY semana DESC
+     LIMIT 24`,
+    paramsHist
+  );
 
-  const ventasPorMes = db
-    .prepare(`
-      SELECT
-        substr(v.fecha_venta, 1, 7) AS mes,
-        COUNT(v.id) AS cantidad_tickets,
-        ROUND(COALESCE(SUM(v.monto_total), 0), 2) AS total_vendido
-      FROM ventas v
-      WHERE ${whereHistSql}
-      GROUP BY substr(v.fecha_venta, 1, 7)
-      ORDER BY mes DESC
-      LIMIT 24
-    `)
-    .all(...paramsHist);
+  const ventasPorSemana = ventasPorSemanaRaw.map((s) => ({
+    semana: s.semana,
+    desde: s.desde,
+    hasta: s.hasta,
+    cantidad_tickets: Number(s.cantidad_tickets),
+    total_vendido: Math.round(Number(s.total_vendido) * 100) / 100,
+  }));
 
-  const ventasPorAnio = db
-    .prepare(`
-      SELECT
-        substr(v.fecha_venta, 1, 4) AS anio,
-        COUNT(v.id) AS cantidad_tickets,
-        ROUND(COALESCE(SUM(v.monto_total), 0), 2) AS total_vendido
-      FROM ventas v
-      WHERE ${whereHistSql}
-      GROUP BY substr(v.fecha_venta, 1, 4)
-      ORDER BY anio DESC
-      LIMIT 10
-    `)
-    .all(...paramsHist);
+  const ventasPorMesRaw = await db.all(
+    `SELECT
+       ${monthExpr} AS mes,
+       COUNT(v.id) AS cantidad_tickets,
+       ROUND(COALESCE(SUM(v.monto_total), 0), 2) AS total_vendido
+     FROM ventas v
+     WHERE ${whereHistSql}
+     GROUP BY ${monthExpr}
+     ORDER BY mes DESC
+     LIMIT 24`,
+    paramsHist
+  );
 
-  const historialArqueos = db
-    .prepare(`
-      SELECT
-        t.id, t.empresa_id, t.puesto_caja, t.nombre_turno, t.estado, t.abierto_en, t.cerrado_en,
-        u.nombre AS cajero_nombre,
-        t.fondo_inicial, t.declarado_efectivo, t.esperado_efectivo,
-        t.diferencia_efectivo, t.diferencia_total, t.estado_cuadre
-      FROM turnos_caja t
-      JOIN usuarios u ON u.id = t.cajero_apertura_id
-      WHERE t.empresa_id = ?
-      ORDER BY t.abierto_en DESC
-      LIMIT 20
-    `)
-    .all(empresaId);
+  const ventasPorMes = ventasPorMesRaw.map((m) => ({
+    mes: m.mes,
+    cantidad_tickets: Number(m.cantidad_tickets),
+    total_vendido: Math.round(Number(m.total_vendido) * 100) / 100,
+  }));
+
+  const ventasPorAnioRaw = await db.all(
+    `SELECT
+       ${yearExpr} AS anio,
+       COUNT(v.id) AS cantidad_tickets,
+       ROUND(COALESCE(SUM(v.monto_total), 0), 2) AS total_vendido
+     FROM ventas v
+     WHERE ${whereHistSql}
+     GROUP BY ${yearExpr}
+     ORDER BY anio DESC
+     LIMIT 10`,
+    paramsHist
+  );
+
+  const ventasPorAnio = ventasPorAnioRaw.map((a) => ({
+    anio: a.anio,
+    cantidad_tickets: Number(a.cantidad_tickets),
+    total_vendido: Math.round(Number(a.total_vendido) * 100) / 100,
+  }));
+
+  const historialArqueos = await db.all(
+    `SELECT
+       t.id, t.empresa_id, t.puesto_caja, t.nombre_turno, t.estado, t.abierto_en, t.cerrado_en,
+       u.nombre AS cajero_nombre,
+       t.fondo_inicial, t.declarado_efectivo, t.esperado_efectivo,
+       t.diferencia_efectivo, t.diferencia_total, t.estado_cuadre
+     FROM turnos_caja t
+     JOIN usuarios u ON u.id = t.cajero_apertura_id
+     WHERE t.empresa_id = ?
+     ORDER BY t.abierto_en DESC
+     LIMIT 20`,
+    [empresaId]
+  );
 
   return {
     generado_en: new Date().toISOString(),
@@ -290,9 +337,9 @@ function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
     filtros_aplicados: filtros,
     kpis: {
       recaudacion_total: Math.round(totalGeneral * 100) / 100,
-      cantidad_tickets: Number(kpisRow.cantidad_tickets || 0),
-      ticket_promedio: Math.round(Number(kpisRow.ticket_promedio || 0) * 100) / 100,
-      unidades_vendidas: Number(kpisRow.unidades_vendidas || 0),
+      cantidad_tickets: Number(kpisRow?.cantidad_tickets || 0),
+      ticket_promedio: Math.round(Number(kpisRow?.ticket_promedio || 0) * 100) / 100,
+      unidades_vendidas: Number(kpisRow?.unidades_vendidas || 0),
       efectivo_en_cajon_actual: Math.round(efectivoTotalEnCajones * 100) / 100,
       ingresos_digitales_turnos_abiertos: Math.round(digitalTotalEnTurnosAbiertos * 100) / 100,
     },
@@ -309,8 +356,8 @@ function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
   };
 }
 
-function exportarReporte(db = getDb(), filtros = {}, formato = 'excel') {
-  const data = obtenerDashboardEnVivo(db, filtros);
+async function exportarReporte(db = getDb(), filtros = {}, formato = 'excel') {
+  const data = await obtenerDashboardEnVivo(db, filtros);
 
   if (formato === 'excel') {
     const lines = [

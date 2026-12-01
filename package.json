@@ -14,5 +14,8 @@
     "build:apk": "node tools/build-apk.js",
     "android:apk": "node tools/build-apk.js",
     "android:aab": "npx cap sync android && cd android && ./gradlew bundleRelease"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }

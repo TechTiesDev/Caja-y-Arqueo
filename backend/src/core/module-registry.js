@@ -2,6 +2,7 @@ const { verifyToken } = require('./crypto');
 const { AppError, UnauthorizedError, ForbiddenError, NotFoundError } = require('./errors');
 const { uuidv7 } = require('./uuidv7');
 const { logger } = require('./logger');
+const { runWithDbContext } = require('../db/database');
 
 function matchRoutePattern(pattern, pathname) {
   const patParts = pattern.split('/').filter(Boolean);
@@ -69,7 +70,7 @@ class ModuleRegistry {
     }));
   }
 
-  authenticate(req, db, { allowWithoutCompany = false } = {}) {
+  async authenticate(req, db, { allowWithoutCompany = false } = {}) {
     const authHeader = req.headers['authorization'] || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
     if (!token) {
@@ -81,15 +82,15 @@ class ModuleRegistry {
       throw new UnauthorizedError('Token inválido o expirado.');
     }
 
-    const user = db
-      .prepare('SELECT * FROM usuarios WHERE id = ? AND activo = 1')
-      .get(payload.sub || payload.id);
+    const user = await db.get(
+      'SELECT * FROM usuarios WHERE id = ? AND activo = TRUE',
+      [payload.sub || payload.id]
+    );
 
     if (!user) {
       throw new UnauthorizedError('El usuario de la sesión no existe o fue desactivado.');
     }
 
-    // Regla 4.4 TallerApp: Si el usuario es SOPORTE, su contexto de inmersión proviene del JWT o DB
     const effectiveEmpresaId =
       user.rol === 'SOPORTE' ? payload.empresa_id || user.empresa_id || null : user.empresa_id;
 
@@ -104,9 +105,10 @@ class ModuleRegistry {
 
     let empresaNombre = null;
     if (effectiveEmpresaId) {
-      const emp = db
-        .prepare('SELECT id, nombre, activo FROM empresas WHERE id = ?')
-        .get(effectiveEmpresaId);
+      const emp = await db.get(
+        'SELECT id, nombre, activo FROM empresas WHERE id = ?',
+        [effectiveEmpresaId]
+      );
       if (!emp || !emp.activo) {
         throw new ForbiddenError('La empresa activa no existe o se encuentra suspendida.');
       }
@@ -138,6 +140,10 @@ class ModuleRegistry {
     const db = this.dbGetter();
 
     try {
+      if (typeof db.ensureReady === 'function') {
+        await db.ensureReady();
+      }
+
       for (const route of this.routes) {
         if (route.method !== method) continue;
         const params = matchRoutePattern(route.fullPath, pathname);
@@ -145,7 +151,7 @@ class ModuleRegistry {
 
         let actor = null;
         if (!route.public) {
-          actor = this.authenticate(req, db, {
+          actor = await this.authenticate(req, db, {
             allowWithoutCompany: route.allowWithoutCompany,
           });
           if (route.permission) {
@@ -157,16 +163,27 @@ class ModuleRegistry {
           ? await readBodyFn(req)
           : {};
 
-        const result = await route.handler({
-          req,
-          res,
-          db,
-          actor,
-          params,
-          query: url.searchParams,
-          body,
-          requestId,
-        });
+        const rlsContext = actor
+          ? {
+              proyecto: 'caja_arqueo',
+              userId: actor.id,
+              userRole: actor.rol,
+              empresaId: actor.empresa_id || null,
+            }
+          : { proyecto: 'caja_arqueo', bypassRls: true };
+
+        const result = await runWithDbContext(rlsContext, () =>
+          route.handler({
+            req,
+            res,
+            db,
+            actor,
+            params,
+            query: url.searchParams,
+            body,
+            requestId,
+          })
+        );
 
         if (result && result.__rawSent) return;
 

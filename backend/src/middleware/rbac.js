@@ -44,8 +44,9 @@ function extractUserFromRequest(req) {
 
 /**
  * Sección 6.1: Middleware / Dependencia Global de Autenticación y Aislamiento Multi-Tenant.
+ * En PostgreSQL (Supabase) jamás recrea empresas ni usuarios falsos: valida estrictamente contra la BD persistente.
  */
-function getCurrentUser(req, { db = getDb(), allowWithoutCompany = false } = {}) {
+async function getCurrentUser(req, { db = getDb(), allowWithoutCompany = false } = {}) {
   const payload = extractUserFromRequest(req);
   if (!payload) {
     const err = new Error('No autenticado. Inicie sesión.');
@@ -54,34 +55,41 @@ function getCurrentUser(req, { db = getDb(), allowWithoutCompany = false } = {})
   }
 
   const userId = payload.sub || payload.id;
-  let user = db.prepare('SELECT * FROM usuarios WHERE id = ?').get(userId);
+  let user = await db.get('SELECT * FROM usuarios WHERE id = ?', [userId]);
 
-  // Si el JWT es válido pero la instancia Serverless (ej. Vercel /tmp) reinició la BD en memoria, rehidratar contexto
-  if (!user && payload.rol && (payload.username || payload.email)) {
+  // Solo si corre sobre SQLite efímero en /tmp (Vercel sin PostgreSQL) rehidrata sesión temporal
+  const isEphemeralTmpSqlite =
+    !db.isPostgres && process.env.DB_PATH && process.env.DB_PATH.includes('tmp');
+
+  if (!user && isEphemeralTmpSqlite && payload.rol && (payload.username || payload.email)) {
     if (payload.empresa_id) {
-      const empExists = db.prepare('SELECT id FROM empresas WHERE id = ?').get(payload.empresa_id);
+      const empExists = await db.get('SELECT id FROM empresas WHERE id = ?', [payload.empresa_id]);
       if (!empExists) {
         const { seedCompanyCatalogs } = require('../db/database');
-        db.prepare(`
-          INSERT INTO empresas (id, nombre, activo) VALUES (?, ?, 1)
-        `).run(payload.empresa_id, payload.empresa_nombre || 'Comercio Activo');
-        seedCompanyCatalogs(db, payload.empresa_id, false);
+        await db.run(
+          `INSERT INTO empresas (id, proyecto, nombre, activo) VALUES (?, 'caja_arqueo', ?, TRUE)`,
+          [payload.empresa_id, payload.empresa_nombre || 'Comercio Activo']
+        );
+        await seedCompanyCatalogs(db, payload.empresa_id, false);
       }
     }
     const { hashPin } = require('../utils/crypto');
-    db.prepare(`
-      INSERT OR IGNORE INTO usuarios (id, empresa_id, nombre, username, email, pin_hash, rol, activo)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-    `).run(
-      userId,
-      payload.empresa_id || null,
-      payload.nombre || 'Usuario',
-      payload.username || payload.email,
-      payload.email || null,
-      hashPin('9999'),
-      payload.rol
+    const hashed = hashPin('9999');
+    await db.run(
+      `INSERT INTO usuarios (id, proyecto, empresa_id, nombre, username, email, password_hash, rol, activo)
+       VALUES (?, 'caja_arqueo', ?, ?, ?, ?, ?, ?, TRUE)
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        userId,
+        payload.empresa_id || null,
+        payload.nombre || 'Usuario',
+        payload.username || payload.email,
+        payload.email || null,
+        hashed,
+        payload.rol,
+      ]
     );
-    user = db.prepare('SELECT * FROM usuarios WHERE id = ?').get(userId);
+    user = await db.get('SELECT * FROM usuarios WHERE id = ?', [userId]);
   }
 
   if (!user || !user.activo) {
@@ -90,13 +98,13 @@ function getCurrentUser(req, { db = getDb(), allowWithoutCompany = false } = {})
     throw err;
   }
 
-  if (['DUENO', 'SUPERVISOR', 'CAJERO'].includes(user.rol)) {
+  if (['DUENO', 'SUPERVISOR', 'CAJERO', 'OPERADOR'].includes(user.rol)) {
     if (!user.empresa_id) {
       const err = new Error('Sin acceso activo a una empresa');
       err.statusCode = 403;
       throw err;
     }
-    const empresa = db.prepare('SELECT * FROM empresas WHERE id = ?').get(user.empresa_id);
+    const empresa = await db.get('SELECT * FROM empresas WHERE id = ?', [user.empresa_id]);
     if (!empresa || !empresa.activo) {
       const err = new Error('Sin acceso activo a una empresa');
       err.statusCode = 403;
@@ -111,16 +119,7 @@ function getCurrentUser(req, { db = getDb(), allowWithoutCompany = false } = {})
     user.empresa_nombre = empresa.nombre;
   } else if (user.rol === 'SOPORTE') {
     if (payload.empresa_id !== null && payload.empresa_id !== undefined) {
-      let empresa = db.prepare('SELECT * FROM empresas WHERE id = ?').get(payload.empresa_id);
-      if (!empresa && payload.empresa_nombre) {
-        const { seedCompanyCatalogs } = require('../db/database');
-        db.prepare('INSERT INTO empresas (id, nombre, activo) VALUES (?, ?, 1)').run(
-          payload.empresa_id,
-          payload.empresa_nombre
-        );
-        seedCompanyCatalogs(db, payload.empresa_id, false);
-        empresa = db.prepare('SELECT * FROM empresas WHERE id = ?').get(payload.empresa_id);
-      }
+      const empresa = await db.get('SELECT * FROM empresas WHERE id = ?', [payload.empresa_id]);
       if (!empresa) {
         const err = new Error('Empresa no encontrada');
         err.statusCode = 404;
@@ -145,8 +144,8 @@ function getCurrentUser(req, { db = getDb(), allowWithoutCompany = false } = {})
   return user;
 }
 
-function requirePermission(req, permissionKey, { db = getDb(), allowWithoutCompany = false } = {}) {
-  const user = getCurrentUser(req, { db, allowWithoutCompany });
+async function requirePermission(req, permissionKey, { db = getDb(), allowWithoutCompany = false } = {}) {
+  const user = await getCurrentUser(req, { db, allowWithoutCompany });
   if (!hasPermission(user.rol, permissionKey)) {
     const err = new Error(
       `ACCESO_DENEGADO_RNF03: El rol '${user.rol}' no tiene permiso para '${permissionKey}'.`

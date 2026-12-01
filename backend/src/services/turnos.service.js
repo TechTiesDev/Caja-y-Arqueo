@@ -1,12 +1,12 @@
 const { uuidv7 } = require('../utils/uuidv7');
-const { getDb, DEFAULT_EMPRESA_ID } = require('../db/database');
+const { getDb, getDefaultEmpresaId } = require('../db/database');
 const { registrarAuditoria } = require('./audit.service');
 const { broadcastEvent } = require('./sse.service');
 
 /**
- * Apertura de Caja aislada por `empresa_id`.
+ * Apertura de Caja aislada por `empresa_id` con UUIDv7 RFC 9562.
  */
-function abrirTurnoCaja(
+async function abrirTurnoCaja(
   db = getDb(),
   { puesto_caja = 'CAJA-01', nombre_turno = null, fondo_inicial = 0, abierto_en_dispositivo = null },
   actor
@@ -15,13 +15,12 @@ function abrirTurnoCaja(
     throw new Error('El fondo inicial no puede ser negativo.');
   }
 
-  const empresaId = (actor && actor.empresa_id) || DEFAULT_EMPRESA_ID;
+  const empresaId = (actor && actor.empresa_id) || getDefaultEmpresaId(db);
 
-  const turnoAbierto = db
-    .prepare(
-      "SELECT id, abierto_en FROM turnos_caja WHERE empresa_id = ? AND puesto_caja = ? AND estado = 'ABIERTO'"
-    )
-    .get(empresaId, puesto_caja);
+  const turnoAbierto = await db.get(
+    "SELECT id, abierto_en FROM turnos_caja WHERE empresa_id = ? AND puesto_caja = ? AND estado = 'ABIERTO'",
+    [empresaId, puesto_caja]
+  );
 
   if (turnoAbierto) {
     throw new Error(
@@ -29,7 +28,7 @@ function abrirTurnoCaja(
     );
   }
 
-  const id = `tur-${uuidv7().slice(-12)}`;
+  const id = uuidv7();
   const abiertoEn = abierto_en_dispositivo || new Date().toISOString();
 
   let turnoInterno = nombre_turno;
@@ -38,12 +37,13 @@ function abrirTurnoCaja(
     turnoInterno = horaLocal < 14 ? 'MANANA' : horaLocal < 21 ? 'TARDE' : 'NOCHE';
   }
 
-  db.prepare(`
-    INSERT INTO turnos_caja (id, empresa_id, puesto_caja, nombre_turno, cajero_apertura_id, fondo_inicial, estado, abierto_en)
-    VALUES (?, ?, ?, ?, ?, ?, 'ABIERTO', ?)
-  `).run(id, empresaId, puesto_caja, turnoInterno, actor.id, Number(fondo_inicial), abiertoEn);
+  await db.run(
+    `INSERT INTO turnos_caja (id, empresa_id, puesto_caja, nombre_turno, cajero_apertura_id, fondo_inicial, estado, abierto_en)
+     VALUES (?, ?, ?, ?, ?, ?, 'ABIERTO', ?)`,
+    [id, empresaId, puesto_caja, turnoInterno, actor.id, Number(fondo_inicial), abiertoEn]
+  );
 
-  registrarAuditoria({
+  await registrarAuditoria({
     db,
     empresaId,
     usuarioId: actor.id,
@@ -55,65 +55,69 @@ function abrirTurnoCaja(
     detalle: { puesto_caja, abierto_en: abiertoEn, fondo_inicial: Number(fondo_inicial) },
   });
 
-  const nuevoTurno = db.prepare('SELECT * FROM turnos_caja WHERE id = ?').get(id);
+  const nuevoTurno = await db.get('SELECT * FROM turnos_caja WHERE id = ?', [id]);
   broadcastEvent('TURNO_ABIERTO', { empresaId, turnoId: id, puesto_caja, abierto_en: abiertoEn });
   return nuevoTurno;
 }
 
-function obtenerTurnoActivo(db = getDb(), puesto_caja = 'CAJA-01', empresaId = DEFAULT_EMPRESA_ID) {
-  return db
-    .prepare(`
-      SELECT t.id, t.empresa_id, t.puesto_caja, t.nombre_turno, t.cajero_apertura_id, u.nombre as cajero_nombre,
-             t.fondo_inicial, t.estado, t.abierto_en
-      FROM turnos_caja t
-      JOIN usuarios u ON u.id = t.cajero_apertura_id
-      WHERE t.empresa_id = ? AND t.puesto_caja = ? AND t.estado = 'ABIERTO'
-    `)
-    .get(empresaId, puesto_caja);
+async function obtenerTurnoActivo(db = getDb(), puesto_caja = 'CAJA-01', empresaId = undefined) {
+  const effectiveEmpresaId = empresaId || getDefaultEmpresaId(db);
+  return db.get(
+    `SELECT t.id, t.empresa_id, t.puesto_caja, t.nombre_turno, t.cajero_apertura_id, u.nombre as cajero_nombre,
+            t.fondo_inicial, t.estado, t.abierto_en
+     FROM turnos_caja t
+     JOIN usuarios u ON u.id = t.cajero_apertura_id
+     WHERE t.empresa_id = ? AND t.puesto_caja = ? AND t.estado = 'ABIERTO'`,
+    [effectiveEmpresaId, puesto_caja]
+  );
 }
 
-function obtenerTurnosEnArqueo(db = getDb(), puesto_caja = 'CAJA-01', empresaId = DEFAULT_EMPRESA_ID) {
-  return db
-    .prepare(`
-      SELECT t.id, t.empresa_id, t.puesto_caja, t.nombre_turno, t.cajero_apertura_id, u.nombre as cajero_nombre,
-             t.fondo_inicial, t.estado, t.abierto_en
-      FROM turnos_caja t
-      JOIN usuarios u ON u.id = t.cajero_apertura_id
-      WHERE t.empresa_id = ? AND t.puesto_caja = ? AND t.estado = 'EN_ARQUEO'
-      ORDER BY t.abierto_en ASC
-    `)
-    .all(empresaId, puesto_caja);
+async function obtenerTurnosEnArqueo(db = getDb(), puesto_caja = 'CAJA-01', empresaId = undefined) {
+  const effectiveEmpresaId = empresaId || getDefaultEmpresaId(db);
+  return db.all(
+    `SELECT t.id, t.empresa_id, t.puesto_caja, t.nombre_turno, t.cajero_apertura_id, u.nombre as cajero_nombre,
+            t.fondo_inicial, t.estado, t.abierto_en
+     FROM turnos_caja t
+     JOIN usuarios u ON u.id = t.cajero_apertura_id
+     WHERE t.empresa_id = ? AND t.puesto_caja = ? AND t.estado = 'EN_ARQUEO'
+     ORDER BY t.abierto_en ASC`,
+    [effectiveEmpresaId, puesto_caja]
+  );
 }
 
-function ensureTurnoInDb(db, turno_id, empresaId, actor = null, fallbackFondo = 0) {
+async function ensureTurnoInDb(db, turno_id, empresaId, actor = null, fallbackFondo = 0) {
   if (!turno_id) return null;
-  let turno = db
-    .prepare('SELECT * FROM turnos_caja WHERE id = ? AND empresa_id = ?')
-    .get(turno_id, empresaId);
+  const turno = await db.get('SELECT * FROM turnos_caja WHERE id = ? AND empresa_id = ?', [
+    turno_id,
+    empresaId,
+  ]);
   if (turno) return turno;
 
-  // Si existe bajo otra empresa, es un intento Cross-Tenant -> denegar con null (404)
-  const otherEmpresaTurno = db
-    .prepare('SELECT id, empresa_id FROM turnos_caja WHERE id = ?')
-    .get(turno_id);
+  // En PostgreSQL (Supabase persistente) jamás se recrean turnos inexistentes
+  const isEphemeralTmpSqlite =
+    !db.isPostgres && process.env.DB_PATH && process.env.DB_PATH.includes('tmp');
+  if (!isEphemeralTmpSqlite) return null;
+
+  const otherEmpresaTurno = await db.get('SELECT id, empresa_id FROM turnos_caja WHERE id = ?', [
+    turno_id,
+  ]);
   if (otherEmpresaTurno) return null;
 
-  // Si no existe en absoluto en la BD local (ej. reinicio de contenedor Serverless /tmp en Vercel), rehidratar
   const cajeroId = (actor && actor.id) || 'usr-caj-01';
   const ahora = new Date().toISOString();
-  db.prepare(`
-    INSERT OR IGNORE INTO turnos_caja (id, empresa_id, puesto_caja, nombre_turno, cajero_apertura_id, fondo_inicial, estado, abierto_en)
-    VALUES (?, ?, 'CAJA-01', 'MANANA', ?, ?, 'ABIERTO', ?)
-  `).run(turno_id, empresaId, cajeroId, Number(fallbackFondo || 0), ahora);
+  await db.run(
+    `INSERT INTO turnos_caja (id, empresa_id, puesto_caja, nombre_turno, cajero_apertura_id, fondo_inicial, estado, abierto_en)
+     VALUES (?, ?, 'CAJA-01', 'MANANA', ?, ?, 'ABIERTO', ?)
+     ON CONFLICT (id) DO NOTHING`,
+    [turno_id, empresaId, cajeroId, Number(fallbackFondo || 0), ahora]
+  );
 
-  return db
-    .prepare('SELECT * FROM turnos_caja WHERE id = ? AND empresa_id = ?')
-    .get(turno_id, empresaId);
+  return db.get('SELECT * FROM turnos_caja WHERE id = ? AND empresa_id = ?', [turno_id, empresaId]);
 }
 
-function iniciarCierreTurno(db = getDb(), { turno_id, fondo_inicial = 0 }, actor) {
-  const empresaId = (actor && actor.empresa_id) || DEFAULT_EMPRESA_ID;
-  const turno = ensureTurnoInDb(db, turno_id, empresaId, actor, fondo_inicial);
+async function iniciarCierreTurno(db = getDb(), { turno_id, fondo_inicial = 0 }, actor) {
+  const empresaId = (actor && actor.empresa_id) || getDefaultEmpresaId(db);
+  const turno = await ensureTurnoInDb(db, turno_id, empresaId, actor, fondo_inicial);
   if (!turno) {
     const err = new Error('Turno no encontrado.');
     err.statusCode = 404;
@@ -123,15 +127,15 @@ function iniciarCierreTurno(db = getDb(), { turno_id, fondo_inicial = 0 }, actor
     throw new Error('El turno ya está en proceso de arqueo o cerrado.');
   }
 
-  db.prepare("UPDATE turnos_caja SET estado = 'EN_ARQUEO' WHERE id = ? AND empresa_id = ?").run(
+  await db.run("UPDATE turnos_caja SET estado = 'EN_ARQUEO' WHERE id = ? AND empresa_id = ?", [
     turno_id,
-    empresaId
-  );
+    empresaId,
+  ]);
   broadcastEvent('TURNO_EN_ARQUEO', { empresaId, turnoId: turno_id, actorId: actor?.id });
-  return db.prepare('SELECT * FROM turnos_caja WHERE id = ?').get(turno_id);
+  return db.get('SELECT * FROM turnos_caja WHERE id = ?', [turno_id]);
 }
 
-function registrarMovimientoCaja(
+async function registrarMovimientoCaja(
   db = getDb(),
   {
     turno_id,
@@ -155,8 +159,8 @@ function registrarMovimientoCaja(
     throw new Error('El motivo del movimiento es obligatorio.');
   }
 
-  const empresaId = (actor && actor.empresa_id) || DEFAULT_EMPRESA_ID;
-  const turno = ensureTurnoInDb(db, turno_id, empresaId, actor, fondo_inicial);
+  const empresaId = (actor && actor.empresa_id) || getDefaultEmpresaId(db);
+  const turno = await ensureTurnoInDb(db, turno_id, empresaId, actor, fondo_inicial);
   if (!turno) {
     const err = new Error('Turno no encontrado en esta empresa.');
     err.statusCode = 404;
@@ -166,28 +170,18 @@ function registrarMovimientoCaja(
     throw new Error('El turno indicado ya no admite movimientos.');
   }
 
-  const ROLE_LEVEL = { CAJERO: 1, SUPERVISOR: 2, DUENO: 3, SOPORTE: 4 };
+  const ROLE_LEVEL = { CAJERO: 1, OPERADOR: 1, SUPERVISOR: 2, DUENO: 3, SOPORTE: 4 };
   const targetUserId = usuario_id || actor.id;
 
   if (actor && targetUserId !== actor.id) {
-    if (actor.rol === 'CAJERO') {
+    if (actor.rol === 'CAJERO' || actor.rol === 'OPERADOR') {
       throw new Error('Un Cajero solo puede registrar movimientos a su propio nombre.');
     }
-    let targetUser = db
-      .prepare('SELECT id, rol, empresa_id FROM usuarios WHERE id = ?')
-      .get(targetUserId);
+    const targetUser = await db.get(
+      'SELECT id, rol, empresa_id FROM usuarios WHERE id = ? AND empresa_id = ?',
+      [targetUserId, empresaId]
+    );
     if (!targetUser) {
-      const { hashPin } = require('../utils/crypto');
-      const h = hashPin('1111');
-      db.prepare(`
-        INSERT OR IGNORE INTO usuarios (id, empresa_id, nombre, username, pin_hash, password_hash, rol, activo)
-        VALUES (?, ?, 'Cajero', ?, ?, ?, 'CAJERO', 1)
-      `).run(targetUserId, empresaId, `cajero_${targetUserId.slice(-6)}`, h, h);
-      targetUser = db
-        .prepare('SELECT id, rol, empresa_id FROM usuarios WHERE id = ?')
-        .get(targetUserId);
-    }
-    if (!targetUser || targetUser.empresa_id !== empresaId) {
       const err = new Error('El empleado seleccionado no pertenece a esta empresa.');
       err.statusCode = 404;
       throw err;
@@ -197,26 +191,27 @@ function registrarMovimientoCaja(
     }
   }
 
-  const id = `mov-${uuidv7().slice(-12)}`;
+  const id = uuidv7();
   const creadoEn = new Date().toISOString();
 
-  db.prepare(`
-    INSERT INTO movimientos_caja (id, empresa_id, turno_id, usuario_id, autorizado_por_id, tipo, categoria, monto, motivo, creado_en)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id,
-    empresaId,
-    turno_id,
-    targetUserId,
-    autorizado_por_id || actor.id,
-    tipo,
-    categoria,
-    Number(monto),
-    String(motivo).trim(),
-    creadoEn
+  await db.run(
+    `INSERT INTO movimientos_caja (id, empresa_id, turno_id, usuario_id, autorizado_por_id, tipo, categoria, monto, motivo, creado_en)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      empresaId,
+      turno_id,
+      targetUserId,
+      autorizado_por_id || actor.id,
+      tipo,
+      categoria,
+      Number(monto),
+      String(motivo).trim(),
+      creadoEn,
+    ]
   );
 
-  registrarAuditoria({
+  await registrarAuditoria({
     db,
     empresaId,
     usuarioId: actor.id,
@@ -236,13 +231,13 @@ function registrarMovimientoCaja(
   });
 
   broadcastEvent('MOVIMIENTO_CAJA', { empresaId, turnoId: turno_id, tipo, monto: Number(monto) });
-  return db.prepare('SELECT * FROM movimientos_caja WHERE id = ?').get(id);
+  return db.get('SELECT * FROM movimientos_caja WHERE id = ?', [id]);
 }
 
-function calcularSaldosEsperadosTurno(db = getDb(), turno_id, empresaId = null) {
+async function calcularSaldosEsperadosTurno(db = getDb(), turno_id, empresaId = null) {
   const turno = empresaId
-    ? ensureTurnoInDb(db, turno_id, empresaId)
-    : db.prepare('SELECT * FROM turnos_caja WHERE id = ?').get(turno_id);
+    ? await ensureTurnoInDb(db, turno_id, empresaId)
+    : await db.get('SELECT * FROM turnos_caja WHERE id = ?', [turno_id]);
 
   if (!turno) {
     const err = new Error('Turno no encontrado.');
@@ -252,17 +247,16 @@ function calcularSaldosEsperadosTurno(db = getDb(), turno_id, empresaId = null) 
 
   const empId = turno.empresa_id;
 
-  const pagosPorMedio = db
-    .prepare(`
-      SELECT mp.codigo,
-             COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN pv.monto ELSE 0 END), 0) as total
-      FROM medios_pago mp
-      LEFT JOIN pagos_venta pv ON pv.medio_pago_id = mp.id
-      LEFT JOIN ventas v ON v.id = pv.venta_id AND v.turno_id = ? AND v.empresa_id = ? AND v.estado = 'COMPLETADA'
-      WHERE mp.empresa_id = ?
-      GROUP BY mp.codigo
-    `)
-    .all(turno_id, empId, empId);
+  const pagosPorMedio = await db.all(
+    `SELECT mp.codigo,
+            COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN pv.monto ELSE 0 END), 0) as total
+     FROM medios_pago mp
+     LEFT JOIN pagos_venta pv ON pv.medio_pago_id = mp.id
+     LEFT JOIN ventas v ON v.id = pv.venta_id AND v.turno_id = ? AND v.empresa_id = ? AND v.estado = 'COMPLETADA'
+     WHERE mp.empresa_id = ?
+     GROUP BY mp.codigo`,
+    [turno_id, empId, empId]
+  );
 
   const mapaPagos = {
     EFECTIVO: 0,
@@ -275,14 +269,13 @@ function calcularSaldosEsperadosTurno(db = getDb(), turno_id, empresaId = null) 
     mapaPagos[row.codigo] = Number(row.total || 0);
   }
 
-  const movimientos = db
-    .prepare(`
-      SELECT tipo, COALESCE(SUM(monto), 0) as total
-      FROM movimientos_caja
-      WHERE turno_id = ? AND empresa_id = ?
-      GROUP BY tipo
-    `)
-    .all(turno_id, empId);
+  const movimientos = await db.all(
+    `SELECT tipo, COALESCE(SUM(monto), 0) as total
+     FROM movimientos_caja
+     WHERE turno_id = ? AND empresa_id = ?
+     GROUP BY tipo`,
+    [turno_id, empId]
+  );
 
   let entradasEfectivo = 0;
   let salidasEfectivo = 0;
@@ -314,9 +307,9 @@ function calcularSaldosEsperadosTurno(db = getDb(), turno_id, empresaId = null) 
   };
 }
 
-function obtenerResumenAcotadoSupervisor(db = getDb(), turno_id, actor = null) {
+async function obtenerResumenAcotadoSupervisor(db = getDb(), turno_id, actor = null) {
   const empresaId = (actor && actor.empresa_id) || null;
-  const saldos = calcularSaldosEsperadosTurno(db, turno_id, empresaId);
+  const saldos = await calcularSaldosEsperadosTurno(db, turno_id, empresaId);
   return {
     turno_id: saldos.turno_id,
     empresa_id: saldos.empresa_id,
@@ -327,7 +320,7 @@ function obtenerResumenAcotadoSupervisor(db = getDb(), turno_id, actor = null) {
   };
 }
 
-function cerrarTurnoArqueoCiego(
+async function cerrarTurnoArqueoCiego(
   db = getDb(),
   {
     turno_id,
@@ -343,8 +336,8 @@ function cerrarTurnoArqueoCiego(
   },
   actor
 ) {
-  const empresaId = (actor && actor.empresa_id) || DEFAULT_EMPRESA_ID;
-  const turno = ensureTurnoInDb(db, turno_id, empresaId, actor, fondo_inicial);
+  const empresaId = (actor && actor.empresa_id) || getDefaultEmpresaId(db);
+  const turno = await ensureTurnoInDb(db, turno_id, empresaId, actor, fondo_inicial);
   if (!turno) {
     const err = new Error('Turno no encontrado en esta empresa.');
     err.statusCode = 404;
@@ -352,7 +345,7 @@ function cerrarTurnoArqueoCiego(
   }
   if (turno.estado === 'CERRADO') throw new Error('El turno ya se encuentra cerrado.');
 
-  const saldos = calcularSaldosEsperadosTurno(db, turno_id, empresaId);
+  const saldos = await calcularSaldosEsperadosTurno(db, turno_id, empresaId);
   const esperadoPorMedio = saldos.ventas_por_medio || {
     EFECTIVO: 0,
     DEBITO: 0,
@@ -364,7 +357,6 @@ function cerrarTurnoArqueoCiego(
   const decEfectivo = Number(declarado_efectivo || 0);
   const decDebito = Number(declarado_debito || 0);
   const decCredito = Number(declarado_credito || 0);
-  // C2: El flujo de cierre ya no solicita transferencia; si no se envía declarado_qr, se asume el esperado de transferencia
   const decQr =
     declarado_qr !== undefined && declarado_qr !== null
       ? Number(declarado_qr || 0)
@@ -390,8 +382,6 @@ function cerrarTurnoArqueoCiego(
 
   const hayDiscrepancia = camposConDiscrepancia.length > 0;
 
-  // C1: Si el cliente solicita validación previa y existe discrepancia sin forzar cierre,
-  // no cerrar el turno aún y devolver solo los contenedores afectados sin signo ni montos.
   if (validar_discrepancia && hayDiscrepancia && !forzar_cierre) {
     return {
       turno_id,
@@ -416,42 +406,43 @@ function cerrarTurnoArqueoCiego(
   const estadoFinalCierre = hayDiscrepancia ? 'Cerrada con discrepancia' : 'Cerrada balanceada';
   const cerradoEn = new Date().toISOString();
 
-  db.prepare(`
-    UPDATE turnos_caja
-    SET cajero_cierre_id = ?,
-        estado = 'CERRADO',
-        cerrado_en = ?,
-        declarado_efectivo = ?,
-        declarado_debito = ?,
-        declarado_credito = ?,
-        declarado_qr = ?,
-        declarado_cuenta_corriente = ?,
-        esperado_efectivo = ?,
-        esperado_digital_total = ?,
-        diferencia_efectivo = ?,
-        diferencia_total = ?,
-        estado_cuadre = ?,
-        observaciones_cierre = ?
-    WHERE id = ? AND empresa_id = ?
-  `).run(
-    actor.id,
-    cerradoEn,
-    decEfectivo,
-    decDebito,
-    decCredito,
-    decQr,
-    decFiado,
-    saldos.esperado_efectivo,
-    saldos.esperado_digital_total,
-    diferenciaEfectivo,
-    diferenciaTotal,
-    estadoCuadre,
-    observaciones_cierre,
-    turno_id,
-    empresaId
+  await db.run(
+    `UPDATE turnos_caja
+     SET cajero_cierre_id = ?,
+         estado = 'CERRADO',
+         cerrado_en = ?,
+         declarado_efectivo = ?,
+         declarado_debito = ?,
+         declarado_credito = ?,
+         declarado_qr = ?,
+         declarado_cuenta_corriente = ?,
+         esperado_efectivo = ?,
+         esperado_digital_total = ?,
+         diferencia_efectivo = ?,
+         diferencia_total = ?,
+         estado_cuadre = ?,
+         observaciones_cierre = ?
+     WHERE id = ? AND empresa_id = ?`,
+    [
+      actor.id,
+      cerradoEn,
+      decEfectivo,
+      decDebito,
+      decCredito,
+      decQr,
+      decFiado,
+      saldos.esperado_efectivo,
+      saldos.esperado_digital_total,
+      diferenciaEfectivo,
+      diferenciaTotal,
+      estadoCuadre,
+      observaciones_cierre,
+      turno_id,
+      empresaId,
+    ]
   );
 
-  registrarAuditoria({
+  await registrarAuditoria({
     db,
     empresaId,
     usuarioId: actor.id,
@@ -474,7 +465,7 @@ function cerrarTurnoArqueoCiego(
 
   broadcastEvent('TURNO_CERRADO', { empresaId, turnoId: turno_id, estadoCuadre, diferenciaTotal });
 
-  const registroCompleto = db.prepare('SELECT * FROM turnos_caja WHERE id = ?').get(turno_id);
+  const registroCompleto = await db.get('SELECT * FROM turnos_caja WHERE id = ?', [turno_id]);
 
   if (actor.rol !== 'DUENO' && actor.rol !== 'SOPORTE') {
     return {

@@ -4,7 +4,7 @@ const { ValidationError, ConflictError, NotFoundError } = require('../../core/er
 const { recordAudit } = require('../audit/audit.module');
 const { seedCompanyCatalogs } = require('../../db/database');
 
-function registerEmpresaWithOwner(db, body = {}) {
+async function registerEmpresaWithOwner(db, body = {}) {
   const nombreEmpresa = String(body.nombre_empresa || body.nombre || '').trim();
   const nombreDueno = String(body.nombre_dueno || '').trim();
   const emailDueno = String(body.email_dueno || '').trim().toLowerCase();
@@ -17,9 +17,12 @@ function registerEmpresaWithOwner(db, body = {}) {
     );
   }
 
-  const dup = db
-    .prepare('SELECT id FROM usuarios WHERE LOWER(email) = ? OR LOWER(username) = ?')
-    .get(emailDueno, usernameDueno);
+  const dup = await db.get(
+    `SELECT id FROM usuarios
+     WHERE proyecto IN ('caja_arqueo', 'global')
+       AND (LOWER(email) = ? OR LOWER(username) = ?)`,
+    [emailDueno, usernameDueno]
+  );
   if (dup) {
     throw new ConflictError('El email o username ya se encuentra registrado.');
   }
@@ -35,43 +38,43 @@ function registerEmpresaWithOwner(db, body = {}) {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/(^-|-$)/g, '')}-${empresaId.slice(-6)}`;
 
-  db.exec('BEGIN IMMEDIATE TRANSACTION;');
-  try {
-    db.prepare(`
-      INSERT INTO empresas (id, nombre, slug, identificador_fiscal, telefono, email, direccion, config_json, activo, creado_en, actualizado_en)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-    `).run(
-      empresaId,
-      nombreEmpresa,
-      slug,
-      body.identificador_fiscal || null,
-      body.telefono || null,
-      body.email_empresa || emailDueno,
-      body.direccion || null,
-      JSON.stringify(body.config || {}),
-      now,
-      now
+  await db.transaction(async (tx) => {
+    await tx.run(
+      `INSERT INTO empresas (id, proyecto, nombre, slug, identificador_fiscal, telefono, email, direccion, config_json, activo, creado_en, actualizado_en)
+       VALUES (?, 'caja_arqueo', ?, ?, ?, ?, ?, ?, ?, TRUE, ?, ?)`,
+      [
+        empresaId,
+        nombreEmpresa,
+        slug,
+        body.identificador_fiscal || null,
+        body.telefono || null,
+        body.email_empresa || emailDueno,
+        body.direccion || null,
+        JSON.stringify(body.config || {}),
+        now,
+        now,
+      ]
     );
 
-    db.prepare(`
-      INSERT INTO usuarios (id, empresa_id, nombre, username, email, telefono, pin_hash, password_hash, rol, activo, creado_en, actualizado_en)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DUENO', 1, ?, ?)
-    `).run(
-      duenoId,
-      empresaId,
-      nombreDueno,
-      usernameDueno,
-      emailDueno,
-      body.telefono_dueno || null,
-      hashed,
-      hashed,
-      now,
-      now
+    await tx.run(
+      `INSERT INTO usuarios (id, proyecto, empresa_id, nombre, username, email, telefono, password_hash, rol, activo, creado_en, actualizado_en)
+       VALUES (?, 'caja_arqueo', ?, ?, ?, ?, ?, ?, 'DUENO', TRUE, ?, ?)`,
+      [
+        duenoId,
+        empresaId,
+        nombreDueno,
+        usernameDueno,
+        emailDueno,
+        body.telefono_dueno || null,
+        hashed,
+        now,
+        now,
+      ]
     );
 
-    seedCompanyCatalogs(db, empresaId, false);
+    await seedCompanyCatalogs(tx, empresaId, false);
 
-    recordAudit(db, {
+    await recordAudit(tx, {
       empresaId,
       usuarioId: duenoId,
       rolUsuario: 'DUENO',
@@ -81,15 +84,10 @@ function registerEmpresaWithOwner(db, body = {}) {
       entidadId: empresaId,
       detalle: { nombre_empresa: nombreEmpresa, dueno_email: emailDueno },
     });
+  });
 
-    db.exec('COMMIT;');
-  } catch (err) {
-    db.exec('ROLLBACK;');
-    throw err;
-  }
-
-  const empresa = db.prepare('SELECT * FROM empresas WHERE id = ?').get(empresaId);
-  const dueno = db.prepare('SELECT * FROM usuarios WHERE id = ?').get(duenoId);
+  const empresa = await db.get('SELECT * FROM empresas WHERE id = ?', [empresaId]);
+  const dueno = await db.get('SELECT * FROM usuarios WHERE id = ?', [duenoId]);
   const tokens = issueSessionTokens(dueno, empresa.nombre);
 
   return {
@@ -118,8 +116,8 @@ const tenancyModule = {
       method: 'POST',
       path: '/registro',
       public: true,
-      handler: ({ db, body }) => {
-        const result = registerEmpresaWithOwner(db, body);
+      handler: async ({ db, body }) => {
+        const result = await registerEmpresaWithOwner(db, body);
         return { status: 201, data: result };
       },
     },
@@ -128,13 +126,16 @@ const tenancyModule = {
       path: '',
       permission: 'SOPORTE_PLATAFORMA',
       allowWithoutCompany: true,
-      handler: ({ db, query }) => {
+      handler: async ({ db, query }) => {
         const search = (query.get('q') || '').trim().toLowerCase();
         const rows = search
-          ? db
-              .prepare('SELECT * FROM empresas WHERE LOWER(nombre) LIKE ? ORDER BY creado_en DESC')
-              .all(`%${search}%`)
-          : db.prepare('SELECT * FROM empresas ORDER BY creado_en DESC').all();
+          ? await db.all(
+              "SELECT * FROM empresas WHERE proyecto = 'caja_arqueo' AND LOWER(nombre) LIKE ? ORDER BY creado_en DESC",
+              [`%${search}%`]
+            )
+          : await db.all(
+              "SELECT * FROM empresas WHERE proyecto = 'caja_arqueo' ORDER BY creado_en DESC"
+            );
         return { status: 200, data: { items: rows, total: rows.length } };
       },
     },
@@ -143,20 +144,24 @@ const tenancyModule = {
       path: '/:id/ingresar',
       permission: 'SOPORTE_PLATAFORMA',
       allowWithoutCompany: true,
-      handler: ({ db, actor, params, req }) => {
-        const empresa = db.prepare('SELECT * FROM empresas WHERE id = ?').get(params.id);
+      handler: async ({ db, actor, params, req }) => {
+        const empresa = await db.get(
+          "SELECT * FROM empresas WHERE id = ? AND proyecto = 'caja_arqueo'",
+          [params.id]
+        );
         if (!empresa) {
           throw new NotFoundError('Empresa no encontrada.');
         }
 
         const logId = uuidv7();
         const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
-        db.prepare(`
-          INSERT INTO soporte_accesos_log (id, soporte_user_id, empresa_id, accion, ip_origen)
-          VALUES (?, ?, ?, 'INGRESO', ?)
-        `).run(logId, actor.id, empresa.id, String(ip));
+        await db.run(
+          `INSERT INTO soporte_accesos_log (id, proyecto, soporte_user_id, empresa_id, accion, ip_origen)
+           VALUES (?, 'caja_arqueo', ?, ?, 'INGRESO', ?)`,
+          [logId, actor.id, empresa.id, String(ip)]
+        );
 
-        recordAudit(db, {
+        await recordAudit(db, {
           empresaId: empresa.id,
           usuarioId: actor.id,
           rolUsuario: 'SOPORTE',
@@ -184,13 +189,14 @@ const tenancyModule = {
       path: '/salir',
       permission: 'SOPORTE_PLATAFORMA',
       allowWithoutCompany: true,
-      handler: ({ db, actor, req }) => {
+      handler: async ({ db, actor, req }) => {
         const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
         if (actor.empresa_id) {
-          db.prepare(`
-            INSERT INTO soporte_accesos_log (id, soporte_user_id, empresa_id, accion, ip_origen)
-            VALUES (?, ?, ?, 'SALIDA', ?)
-          `).run(uuidv7(), actor.id, actor.empresa_id, String(ip));
+          await db.run(
+            `INSERT INTO soporte_accesos_log (id, proyecto, soporte_user_id, empresa_id, accion, ip_origen)
+             VALUES (?, 'caja_arqueo', ?, ?, 'SALIDA', ?)`,
+            [uuidv7(), actor.id, actor.empresa_id, String(ip)]
+          );
         }
 
         const globalUser = { ...actor, empresa_id: null };

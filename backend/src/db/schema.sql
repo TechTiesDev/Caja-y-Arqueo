@@ -9,6 +9,7 @@ PRAGMA foreign_keys = ON;
 -- 0. CONTROL DE MIGRACIONES
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version TEXT PRIMARY KEY,
+    proyecto TEXT NOT NULL DEFAULT 'caja_arqueo',
     checksum TEXT NOT NULL,
     aplicado_en TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
@@ -16,6 +17,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 -- 1. MÓDULO TENANCY: EMPRESAS / INQUILINOS
 CREATE TABLE IF NOT EXISTS empresas (
     id TEXT PRIMARY KEY,
+    proyecto TEXT NOT NULL DEFAULT 'caja_arqueo',
     nombre TEXT NOT NULL,
     slug TEXT UNIQUE,
     identificador_fiscal TEXT,
@@ -32,6 +34,7 @@ CREATE TABLE IF NOT EXISTS empresas (
 -- Nota: `empresa_id` es NULL únicamente para usuarios globales con rol 'SOPORTE'.
 CREATE TABLE IF NOT EXISTS usuarios (
     id TEXT PRIMARY KEY,
+    proyecto TEXT NOT NULL DEFAULT 'caja_arqueo',
     empresa_id TEXT REFERENCES empresas(id) ON DELETE RESTRICT,
     nombre TEXT NOT NULL,
     username TEXT NOT NULL UNIQUE,
@@ -50,6 +53,7 @@ CREATE TABLE IF NOT EXISTS usuarios (
 
 CREATE TABLE IF NOT EXISTS soporte_accesos_log (
     id TEXT PRIMARY KEY,
+    proyecto TEXT NOT NULL DEFAULT 'caja_arqueo',
     soporte_user_id TEXT NOT NULL REFERENCES usuarios(id) ON DELETE RESTRICT,
     empresa_id TEXT NOT NULL REFERENCES empresas(id) ON DELETE RESTRICT,
     accion TEXT NOT NULL CHECK (accion IN ('INGRESO', 'SALIDA')),
@@ -60,6 +64,7 @@ CREATE TABLE IF NOT EXISTS soporte_accesos_log (
 -- 3. MÓDULO AUDITORÍA INMUTABLE (APPEND-ONLY)
 CREATE TABLE IF NOT EXISTS audit_logs (
     id TEXT PRIMARY KEY,
+    proyecto TEXT NOT NULL DEFAULT 'caja_arqueo',
     empresa_id TEXT DEFAULT 'emp-default-01' REFERENCES empresas(id) ON DELETE RESTRICT,
     timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     creado_en TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
@@ -88,6 +93,7 @@ END;
 -- 4. MÓDULO STORAGE & BACKUPS: ARCHIVOS Y RESPALDOS
 CREATE TABLE IF NOT EXISTS archivos_storage (
     id TEXT PRIMARY KEY,
+    proyecto TEXT NOT NULL DEFAULT 'caja_arqueo',
     empresa_id TEXT NOT NULL REFERENCES empresas(id) ON DELETE RESTRICT,
     subido_por_id TEXT REFERENCES usuarios(id) ON DELETE SET NULL,
     modulo TEXT NOT NULL,
@@ -103,8 +109,9 @@ CREATE TABLE IF NOT EXISTS archivos_storage (
 
 CREATE TABLE IF NOT EXISTS respaldos_sistema (
     id TEXT PRIMARY KEY,
+    proyecto TEXT NOT NULL DEFAULT 'caja_arqueo',
     empresa_id TEXT REFERENCES empresas(id) ON DELETE SET NULL,
-    tipo TEXT NOT NULL CHECK (tipo IN ('HOT_BACKUP_DB', 'STORAGE_ZIP', 'JSON_SNAPSHOT')),
+    tipo TEXT NOT NULL CHECK (tipo IN ('PG_DUMP_FULL', 'HOT_BACKUP_DB', 'STORAGE_ZIP', 'OUTBOX_SYNC', 'JSON_SNAPSHOT')),
     archivo TEXT NOT NULL,
     proveedor_destino TEXT NOT NULL DEFAULT 'local',
     tamano_bytes INTEGER NOT NULL DEFAULT 0,

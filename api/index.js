@@ -1,8 +1,8 @@
 const os = require('node:os');
 const path = require('node:path');
 
-// En Vercel el sistema de archivos es de solo lectura salvo /tmp
-if (!process.env.DB_PATH) {
+// En Vercel sin DATABASE_URL, el sistema de archivos es de solo lectura salvo /tmp
+if (!process.env.DATABASE_URL && !process.env.DB_PATH) {
   process.env.DB_PATH = path.join(os.tmpdir(), 'caja_arqueo.sqlite');
 }
 

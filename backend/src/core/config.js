@@ -24,6 +24,8 @@ for (const envPath of envPaths) {
 
 const config = {
   port: Number(process.env.PORT || 4000),
+  proyecto: 'caja_arqueo',
+  databaseUrl: (process.env.DATABASE_URL || '').trim(),
   jwtSecret:
     process.env.JWT_SECRET_KEY || process.env.JWT_SECRET || 'caja-arqueo-multitenant-secret-2026',
   dbPath: process.env.DB_PATH || path.join(__dirname, '..', '..', 'data', 'caja_arqueo.sqlite'),

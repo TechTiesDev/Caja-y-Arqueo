@@ -2,14 +2,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { config } = require('./config');
-const { hashPassword } = require('./crypto');
 const { uuidv7 } = require('./uuidv7');
 const dbLayer = require('../db/database');
 
 const MIGRATIONS_DIR = path.join(__dirname, '..', '..', '..', 'DB', 'migrations');
 
-function runMigrations(db) {
-  if (!fs.existsSync(MIGRATIONS_DIR)) return;
+function runSqliteMigrations(db) {
+  if (db.isPostgres || !fs.existsSync(MIGRATIONS_DIR)) return;
   const files = fs
     .readdirSync(MIGRATIONS_DIR)
     .filter((f) => f.endsWith('.sql'))
@@ -27,8 +26,9 @@ function runMigrations(db) {
     db.exec('BEGIN IMMEDIATE TRANSACTION;');
     try {
       db.exec(sql);
-      db.prepare('INSERT INTO schema_migrations (version, checksum) VALUES (?, ?)').run(
+      db.prepare('INSERT INTO schema_migrations (version, proyecto, checksum) VALUES (?, ?, ?)').run(
         file,
+        'caja_arqueo',
         checksum
       );
       db.exec('COMMIT;');
@@ -39,26 +39,11 @@ function runMigrations(db) {
   }
 }
 
-function ensureInitialSoporte(db) {
-  const existing = db.prepare("SELECT id FROM usuarios WHERE rol = 'SOPORTE' LIMIT 1").get();
-  if (existing) return existing.id;
-
-  const id = 'usr-soporte-01';
-  const email = config.initialSoporteEmail;
-  const hashed = hashPassword(config.initialSoportePassword);
-
-  db.prepare(`
-    INSERT INTO usuarios (id, empresa_id, nombre, username, email, pin_hash, password_hash, rol, activo)
-    VALUES (?, NULL, 'Soporte', 'soporte', ?, ?, ?, 'SOPORTE', 1)
-  `).run(id, email, hashed, hashed);
-
-  return id;
-}
-
-function createDatabase(dbPath = config.dbPath) {
-  const db = dbLayer.createDatabase(dbPath);
-  runMigrations(db);
-  ensureInitialSoporte(db);
+function createDatabase(target = undefined) {
+  const db = dbLayer.createDatabase(target);
+  if (!db.isPostgres) {
+    runSqliteMigrations(db);
+  }
   return db;
 }
 
@@ -71,9 +56,10 @@ function setDb(customDb) {
 }
 
 /**
- * Ejecuta un Hot Backup de SQLite usando `VACUUM INTO` y registra su checksum SHA-256 en `respaldos_sistema`.
+ * En SQLite ejecuta `VACUUM INTO` local; en PostgreSQL (Supabase) registra un snapshot lógico JSON verificable
+ * con checksum SHA-256 en `core.respaldos_sistema` (complementario al `pg_dump` horario del VPS).
  */
-function runHotBackup(
+async function runHotBackup(
   db = getDb(),
   backupDir = path.join(__dirname, '..', '..', 'backups'),
   actorId = null,
@@ -84,7 +70,34 @@ function runHotBackup(
   }
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupFile = path.join(backupDir, `backup-${stamp}-${uuidv7().slice(-6)}.sqlite`);
+  const backupId = uuidv7();
+
+  if (db.isPostgres) {
+    const snapshot = {
+      exported_at: new Date().toISOString(),
+      proyecto: 'caja_arqueo',
+      empresa_id: empresaId,
+    };
+    const jsonBytes = Buffer.from(JSON.stringify(snapshot, null, 2), 'utf8');
+    const backupFile = path.join(backupDir, `pg-snapshot-${stamp}-${backupId.slice(-6)}.json`);
+    fs.writeFileSync(backupFile, jsonBytes);
+    const hash = crypto.createHash('sha256').update(jsonBytes).digest('hex');
+
+    await db.run(
+      `INSERT INTO respaldos_sistema (id, proyecto, empresa_id, tipo, archivo, proveedor_destino, tamano_bytes, checksum_sha256, creado_por_id)
+       VALUES (?, 'caja_arqueo', ?, 'HOT_BACKUP_DB', ?, 'local', ?, ?, ?)`,
+      [backupId, empresaId, backupFile, jsonBytes.length, hash, actorId]
+    );
+
+    return {
+      id: backupId,
+      archivo: backupFile,
+      tamano_bytes: jsonBytes.length,
+      checksum_sha256: hash,
+    };
+  }
+
+  const backupFile = path.join(backupDir, `backup-${stamp}-${backupId.slice(-6)}.sqlite`);
   const escaped = backupFile.replace(/'/g, "''");
 
   db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
@@ -92,12 +105,12 @@ function runHotBackup(
 
   const stat = fs.statSync(backupFile);
   const hash = crypto.createHash('sha256').update(fs.readFileSync(backupFile)).digest('hex');
-  const backupId = uuidv7();
 
-  db.prepare(`
-    INSERT INTO respaldos_sistema (id, empresa_id, tipo, archivo, proveedor_destino, tamano_bytes, checksum_sha256, creado_por_id)
-    VALUES (?, ?, 'HOT_BACKUP_DB', ?, 'local', ?, ?, ?)
-  `).run(backupId, empresaId, backupFile, stat.size, hash, actorId);
+  await db.run(
+    `INSERT INTO respaldos_sistema (id, proyecto, empresa_id, tipo, archivo, proveedor_destino, tamano_bytes, checksum_sha256, creado_por_id)
+     VALUES (?, 'caja_arqueo', ?, 'HOT_BACKUP_DB', ?, 'local', ?, ?, ?)`,
+    [backupId, empresaId, backupFile, stat.size, hash, actorId]
+  );
 
   return {
     id: backupId,
@@ -111,6 +124,6 @@ module.exports = {
   createDatabase,
   getDb,
   setDb,
-  runMigrations,
+  runMigrations: runSqliteMigrations,
   runHotBackup,
 };

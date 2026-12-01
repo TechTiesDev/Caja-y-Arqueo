@@ -17,7 +17,12 @@ function sendJson(res, statusCode, payload) {
 }
 
 function readJsonBody(req) {
-  return new Promise((resolve, reject) => {
+  if (req.__jsonBodyPromise) return req.__jsonBodyPromise;
+  if (req.body && typeof req.body === 'object') {
+    req.__jsonBodyPromise = Promise.resolve(req.body);
+    return req.__jsonBodyPromise;
+  }
+  req.__jsonBodyPromise = new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
@@ -35,6 +40,7 @@ function readJsonBody(req) {
     });
     req.on('error', reject);
   });
+  return req.__jsonBodyPromise;
 }
 
 function createModularApp({ db = null, extraModules = [] } = {}) {
@@ -61,6 +67,10 @@ function createModularApp({ db = null, extraModules = [] } = {}) {
   async function handleRequest(req, res) {
     if (req.method === 'OPTIONS') {
       return sendJson(res, 200, { ok: true });
+    }
+
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(req.method || '').toUpperCase())) {
+      readJsonBody(req).catch(() => {});
     }
 
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);

@@ -1,7 +1,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { getDb, DEFAULT_EMPRESA_ID } = require('./db/database');
+const { getDb, getDefaultEmpresaId, runWithDbContext } = require('./db/database');
 const { verifyPin, issueSessionTokens } = require('./utils/crypto');
 const { requirePermission, getCurrentUser, extractUserFromRequest } = require('./middleware/rbac');
 const {
@@ -61,7 +61,12 @@ function sendJson(res, statusCode, data) {
 }
 
 function readJsonBody(req) {
-  return new Promise((resolve, reject) => {
+  if (req.__jsonBodyPromise) return req.__jsonBodyPromise;
+  if (req.body && typeof req.body === 'object') {
+    req.__jsonBodyPromise = Promise.resolve(req.body);
+    return req.__jsonBodyPromise;
+  }
+  req.__jsonBodyPromise = new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
@@ -79,6 +84,17 @@ function readJsonBody(req) {
     });
     req.on('error', reject);
   });
+  return req.__jsonBodyPromise;
+}
+
+function buildActorRlsContext(actor) {
+  if (!actor) return { proyecto: 'caja_arqueo', bypassRls: true };
+  return {
+    proyecto: 'caja_arqueo',
+    userId: actor.id,
+    userRole: actor.rol,
+    empresaId: actor.empresa_id || null,
+  };
 }
 
 async function handleRequest(req, res) {
@@ -86,8 +102,11 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true });
   }
 
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(req.method || '').toUpperCase())) {
+    readJsonBody(req).catch(() => {});
+  }
+
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  // Normalizar prefijo /auth/* -> /api/auth/* para compatibilidad con ambos esquemas
   const rawPathname = url.pathname;
   if (rawPathname.startsWith('/api/v1/')) {
     return modularApp.handleRequest(req, res);
@@ -98,12 +117,41 @@ async function handleRequest(req, res) {
   try {
     // 1. Healthcheck
     if (req.method === 'GET' && pathname === '/api/health') {
+      if (typeof db.ensureReady === 'function') {
+        await db.ensureReady();
+      }
       return sendJson(res, 200, {
         status: 'ok',
+        engine: db.dialect || (db.isPostgres ? 'postgres' : 'sqlite'),
         multitenant: true,
         modoSinStock: true,
         timestamp: new Date().toISOString(),
       });
+    }
+
+    // Si es una petición a archivos estáticos del frontend, servir sin tocar la BD
+    if (req.method === 'GET' && !pathname.startsWith('/api/') && pathname !== '/descargar-apk') {
+      const cleanPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      const filePath = path.join(FRONTEND_DIR, cleanPath);
+      if (
+        filePath.startsWith(FRONTEND_DIR) &&
+        fs.existsSync(filePath) &&
+        fs.statSync(filePath).isFile()
+      ) {
+        const ext = path.extname(filePath).toLowerCase();
+        const mimeTypes = {
+          '.html': 'text/html; charset=utf-8',
+          '.js': 'application/javascript; charset=utf-8',
+          '.css': 'text/css; charset=utf-8',
+          '.json': 'application/json; charset=utf-8',
+        };
+        res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'text/plain; charset=utf-8' });
+        return res.end(fs.readFileSync(filePath));
+      }
+    }
+
+    if (typeof db.ensureReady === 'function') {
+      await db.ensureReady();
     }
 
     // 2. Autenticación por username/email + PIN/password
@@ -116,23 +164,24 @@ async function handleRequest(req, res) {
         return sendJson(res, 400, { error: 'Debe proporcionar usuario/email y PIN/contraseña.' });
       }
 
-      const user = db
-        .prepare(
-          'SELECT * FROM usuarios WHERE (LOWER(username) = ? OR LOWER(email) = ?) AND activo = 1'
-        )
-        .get(cred, cred);
+      const user = await db.get(
+        `SELECT * FROM usuarios
+         WHERE proyecto IN ('caja_arqueo', 'global')
+           AND (LOWER(username) = ? OR LOWER(email) = ?)
+           AND activo = TRUE`,
+        [cred, cred]
+      );
 
-      if (!user || !verifyPin(pass, user.pin_hash || user.password_hash)) {
+      if (!user || !verifyPin(pass, user.password_hash || user.pin_hash)) {
         return sendJson(res, 401, { error: 'Credenciales o PIN incorrectos.' });
       }
 
       let empresaNombre = null;
-      // 4.4: Si user.rol == 'SOPORTE', limpiar siempre user.empresa_id = NULL en base de datos
       if (user.rol === 'SOPORTE') {
-        db.prepare('UPDATE usuarios SET empresa_id = NULL WHERE id = ?').run(user.id);
+        await db.run('UPDATE usuarios SET empresa_id = NULL WHERE id = ?', [user.id]);
         user.empresa_id = null;
       } else if (user.empresa_id) {
-        const emp = db.prepare('SELECT * FROM empresas WHERE id = ?').get(user.empresa_id);
+        const emp = await db.get('SELECT * FROM empresas WHERE id = ?', [user.empresa_id]);
         if (!emp || !emp.activo) {
           return sendJson(res, 403, { error: 'La empresa asociada se encuentra inactiva.' });
         }
@@ -158,13 +207,13 @@ async function handleRequest(req, res) {
     // 3. Registro autónomo de nueva Empresa y su primer Dueño (4.1)
     if (req.method === 'POST' && pathname === '/api/auth/register-empresa') {
       const body = await readJsonBody(req);
-      const result = registerEmpresa(db, body);
+      const result = await registerEmpresa(db, body);
       return sendJson(res, 201, result);
     }
 
     // 4. Sesión actual (/api/auth/me)
     if (req.method === 'GET' && pathname === '/api/auth/me') {
-      const user = getCurrentUser(req, { db, allowWithoutCompany: true });
+      const user = await getCurrentUser(req, { db, allowWithoutCompany: true });
       return sendJson(res, 200, {
         usuario: {
           id: user.id,
@@ -178,11 +227,13 @@ async function handleRequest(req, res) {
       });
     }
 
-    // 5. Cambio de propia contraseña/PIN (permitido a todos los roles autenticados)
+    // 5. Cambio de propia contraseña/PIN
     if (req.method === 'POST' && pathname === '/api/auth/change-password') {
-      const actor = getCurrentUser(req, { db, allowWithoutCompany: true });
+      const actor = await getCurrentUser(req, { db, allowWithoutCompany: true });
       const body = await readJsonBody(req);
-      const resPass = cambiarPasswordPropia(db, body, actor);
+      const resPass = await runWithDbContext(buildActorRlsContext(actor), () =>
+        cambiarPasswordPropia(db, body, actor)
+      );
       return sendJson(res, 200, resPass);
     }
 
@@ -190,52 +241,66 @@ async function handleRequest(req, res) {
     // ENDPOINTS DE CONSOLA SOPORTE E INMERSIÓN CONTEXTUAL (4.3 y 4.4)
     // =========================================================================
     if (req.method === 'GET' && pathname === '/api/auth/empresas') {
-      const actor = getCurrentUser(req, { db, allowWithoutCompany: true });
+      const actor = await getCurrentUser(req, { db, allowWithoutCompany: true });
       const search = url.searchParams.get('q') || '';
-      const empresas = listarEmpresasParaSoporte(db, actor, search);
+      const empresas = await runWithDbContext(buildActorRlsContext(actor), () =>
+        listarEmpresasParaSoporte(db, actor, search)
+      );
       return sendJson(res, 200, { empresas });
     }
 
     const matchIngresarEmpresa = pathname.match(/^\/api\/auth\/empresas\/([^/]+)\/ingresar$/);
     if (req.method === 'POST' && matchIngresarEmpresa) {
-      const actor = getCurrentUser(req, { db, allowWithoutCompany: true });
+      const actor = await getCurrentUser(req, { db, allowWithoutCompany: true });
       const empresaId = decodeURIComponent(matchIngresarEmpresa[1]);
       const ip = req.socket?.remoteAddress || '127.0.0.1';
-      const result = ingresarEmpresaSoporte(db, empresaId, actor, ip);
+      const result = await runWithDbContext(buildActorRlsContext(actor), () =>
+        ingresarEmpresaSoporte(db, empresaId, actor, ip)
+      );
       return sendJson(res, 200, result);
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/empresas/salir') {
-      const actor = getCurrentUser(req, { db, allowWithoutCompany: true });
+      const actor = await getCurrentUser(req, { db, allowWithoutCompany: true });
       const ip = req.socket?.remoteAddress || '127.0.0.1';
-      const result = salirEmpresaSoporte(db, actor, ip);
+      const result = await runWithDbContext(buildActorRlsContext(actor), () =>
+        salirEmpresaSoporte(db, actor, ip)
+      );
       return sendJson(res, 200, result);
     }
 
     if (req.method === 'GET' && pathname === '/api/auth/soporte/usuarios') {
-      const actor = getCurrentUser(req, { db, allowWithoutCompany: true });
-      const usuarios = listarUsuariosSoporte(db, actor);
+      const actor = await getCurrentUser(req, { db, allowWithoutCompany: true });
+      const usuarios = await runWithDbContext(buildActorRlsContext(actor), () =>
+        listarUsuariosSoporte(db, actor)
+      );
       return sendJson(res, 200, { usuarios });
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/soporte/usuarios') {
-      const actor = getCurrentUser(req, { db, allowWithoutCompany: true });
+      const actor = await getCurrentUser(req, { db, allowWithoutCompany: true });
       const body = await readJsonBody(req);
-      const creado = crearUsuarioSoporte(db, body, actor);
+      const creado = await runWithDbContext(buildActorRlsContext(actor), () =>
+        crearUsuarioSoporte(db, body, actor)
+      );
       return sendJson(res, 201, creado);
     }
 
     const matchSoporteUserId = pathname.match(/^\/api\/auth\/soporte\/usuarios\/([^/]+)$/);
     if (matchSoporteUserId) {
-      const actor = getCurrentUser(req, { db, allowWithoutCompany: true });
+      const actor = await getCurrentUser(req, { db, allowWithoutCompany: true });
       const targetId = decodeURIComponent(matchSoporteUserId[1]);
       if (req.method === 'PATCH') {
         const body = await readJsonBody(req);
-        const editado = editarUsuarioSoporte(db, targetId, body, actor);
+        const editado = await runWithDbContext(buildActorRlsContext(actor), () =>
+          editarUsuarioSoporte(db, targetId, body, actor)
+        );
         return sendJson(res, 200, editado);
       }
       if (req.method === 'DELETE') {
-        const eliminado = eliminarUsuarioSoporte(db, targetId, actor);
+        const eliminado = await runWithDbContext(buildActorRlsContext(actor), () =>
+          eliminarUsuarioSoporte(db, targetId, actor)
+        );
         return sendJson(res, 200, eliminado);
       }
     }
@@ -244,24 +309,30 @@ async function handleRequest(req, res) {
     // GESTIÓN DE USUARIOS INTERNOS DE LA EMPRESA ACTIVA (4.2)
     // =========================================================================
     if (req.method === 'GET' && pathname === '/api/auth/usuarios') {
-      const actor = requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
-      const usuarios = listarUsuariosEmpresa(db, actor);
+      const actor = await requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
+      const usuarios = await runWithDbContext(buildActorRlsContext(actor), () =>
+        listarUsuariosEmpresa(db, actor)
+      );
       return sendJson(res, 200, { usuarios });
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/usuarios') {
-      const actor = requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
+      const actor = await requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
       const body = await readJsonBody(req);
-      const creado = crearUsuarioEmpresa(db, body, actor);
+      const creado = await runWithDbContext(buildActorRlsContext(actor), () =>
+        crearUsuarioEmpresa(db, body, actor)
+      );
       return sendJson(res, 201, creado);
     }
 
     const matchUsuarioInterno = pathname.match(/^\/api\/auth\/usuarios\/([^/]+)$/);
     if (req.method === 'PATCH' && matchUsuarioInterno) {
-      const actor = requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
+      const actor = await requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
       const targetId = decodeURIComponent(matchUsuarioInterno[1]);
       const body = await readJsonBody(req);
-      const editado = editarUsuarioEmpresa(db, targetId, body, actor);
+      const editado = await runWithDbContext(buildActorRlsContext(actor), () =>
+        editarUsuarioEmpresa(db, targetId, body, actor)
+      );
       return sendJson(res, 200, editado);
     }
 
@@ -270,48 +341,62 @@ async function handleRequest(req, res) {
     // =========================================================================
     if (req.method === 'GET' && pathname === '/api/catalogos/snapshot') {
       const payload = extractUserFromRequest(req);
-      let empresaId = DEFAULT_EMPRESA_ID;
+      let empresaId = getDefaultEmpresaId(db);
+      let actor = null;
       if (payload) {
-        const actor = getCurrentUser(req, { db });
+        actor = await getCurrentUser(req, { db });
         empresaId = actor.empresa_id;
       }
-      const snapshot = obtenerSnapshotCatalogos(db, empresaId);
+      const snapshot = await runWithDbContext(
+        actor ? buildActorRlsContext(actor) : { proyecto: 'caja_arqueo', bypassRls: true },
+        () => obtenerSnapshotCatalogos(db, empresaId)
+      );
       return sendJson(res, 200, snapshot);
     }
 
     if (req.method === 'POST' && pathname === '/api/catalogos/rubros') {
-      const actor = requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
+      const actor = await requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
       const body = await readJsonBody(req);
-      const nuevoRubro = crearRubro(db, body, actor);
+      const nuevoRubro = await runWithDbContext(buildActorRlsContext(actor), () =>
+        crearRubro(db, body, actor)
+      );
       return sendJson(res, 201, nuevoRubro);
     }
 
     const matchRubroId = pathname.match(/^\/api\/catalogos\/rubros\/([^/]+)$/);
     if (matchRubroId) {
-      const actor = requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
+      const actor = await requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
       const rubroId = decodeURIComponent(matchRubroId[1]);
       if (req.method === 'PATCH') {
         const body = await readJsonBody(req);
-        const editado = editarRubro(db, rubroId, body, actor);
+        const editado = await runWithDbContext(buildActorRlsContext(actor), () =>
+          editarRubro(db, rubroId, body, actor)
+        );
         return sendJson(res, 200, editado);
       }
       if (req.method === 'DELETE') {
-        const eliminado = eliminarRubro(db, rubroId, actor);
+        const eliminado = await runWithDbContext(buildActorRlsContext(actor), () =>
+          eliminarRubro(db, rubroId, actor)
+        );
         return sendJson(res, 200, eliminado);
       }
     }
 
     if (req.method === 'POST' && pathname === '/api/catalogos/empleados') {
-      const actor = requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
+      const actor = await requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
       const body = await readJsonBody(req);
-      const nuevoEmpleado = crearEmpleado(db, body, actor);
+      const nuevoEmpleado = await runWithDbContext(buildActorRlsContext(actor), () =>
+        crearEmpleado(db, body, actor)
+      );
       return sendJson(res, 201, nuevoEmpleado);
     }
 
     if (req.method === 'POST' && pathname === '/api/catalogos/clientes-fiado') {
-      const actor = requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
+      const actor = await requirePermission(req, 'ADMINISTRAR_CATALOGOS', { db });
       const body = await readJsonBody(req);
-      const nuevoCliente = crearClienteFiado(db, body, actor);
+      const nuevoCliente = await runWithDbContext(buildActorRlsContext(actor), () =>
+        crearClienteFiado(db, body, actor)
+      );
       return sendJson(res, 201, nuevoCliente);
     }
 
@@ -319,25 +404,29 @@ async function handleRequest(req, res) {
     // AUDITORÍA DE LA EMPRESA ACTIVA
     // =========================================================================
     if (req.method === 'POST' && pathname === '/api/auditoria/apertura-cajon') {
-      const actor = requirePermission(req, 'ABRIR_CAJON_SIN_VENTA', { db });
+      const actor = await requirePermission(req, 'ABRIR_CAJON_SIN_VENTA', { db });
       const { terminal = 'POS-01', motivo = 'Cambio / Revisión' } = await readJsonBody(req);
-      const log = registrarAuditoria({
-        db,
-        empresaId: actor.empresa_id,
-        usuarioId: actor.id,
-        rolUsuario: actor.rol,
-        terminal,
-        accion: 'APERTURA_CAJON_SIN_VENTA',
-        detalle: { motivo },
-      });
+      const log = await runWithDbContext(buildActorRlsContext(actor), () =>
+        registrarAuditoria({
+          db,
+          empresaId: actor.empresa_id,
+          usuarioId: actor.id,
+          rolUsuario: actor.rol,
+          terminal,
+          accion: 'APERTURA_CAJON_SIN_VENTA',
+          detalle: { motivo },
+        })
+      );
       return sendJson(res, 201, log);
     }
 
     if (req.method === 'GET' && pathname === '/api/auditoria') {
-      const actor = requirePermission(req, 'VER_AUDIT_LOGS', { db });
+      const actor = await requirePermission(req, 'VER_AUDIT_LOGS', { db });
       const accion = url.searchParams.get('accion') || null;
       const limit = Number(url.searchParams.get('limit') || 100);
-      const logs = listarAuditoria({ db, empresaId: actor.empresa_id, limit, accion });
+      const logs = await runWithDbContext(buildActorRlsContext(actor), () =>
+        listarAuditoria({ db, empresaId: actor.empresa_id, limit, accion })
+      );
       return sendJson(res, 200, { logs });
     }
 
@@ -346,50 +435,67 @@ async function handleRequest(req, res) {
     // =========================================================================
     if (req.method === 'GET' && pathname === '/api/turnos/activo') {
       const payload = extractUserFromRequest(req);
-      let empresaId = DEFAULT_EMPRESA_ID;
+      let empresaId = getDefaultEmpresaId(db);
+      let actor = null;
       if (payload) {
-        const actor = getCurrentUser(req, { db });
+        actor = await getCurrentUser(req, { db });
         empresaId = actor.empresa_id;
       }
       const puesto = url.searchParams.get('puesto_caja') || 'CAJA-01';
-      const turno = obtenerTurnoActivo(db, puesto, empresaId);
-      const turnosEnArqueo = obtenerTurnosEnArqueo(db, puesto, empresaId);
-      return sendJson(res, 200, { turno: turno || null, turnos_en_arqueo: turnosEnArqueo });
+      const dataTurnos = await runWithDbContext(
+        actor ? buildActorRlsContext(actor) : { proyecto: 'caja_arqueo', bypassRls: true },
+        async () => {
+          const turno = await obtenerTurnoActivo(db, puesto, empresaId);
+          const turnosEnArqueo = await obtenerTurnosEnArqueo(db, puesto, empresaId);
+          return { turno: turno || null, turnos_en_arqueo: turnosEnArqueo };
+        }
+      );
+      return sendJson(res, 200, dataTurnos);
     }
 
     if (req.method === 'POST' && pathname === '/api/turnos/abrir') {
-      const actor = requirePermission(req, 'ABRIR_CAJA', { db });
+      const actor = await requirePermission(req, 'ABRIR_CAJA', { db });
       const body = await readJsonBody(req);
-      const turno = abrirTurnoCaja(db, body, actor);
+      const turno = await runWithDbContext(buildActorRlsContext(actor), () =>
+        abrirTurnoCaja(db, body, actor)
+      );
       return sendJson(res, 201, turno);
     }
 
     if (req.method === 'POST' && pathname === '/api/turnos/iniciar-cierre') {
-      const actor = requirePermission(req, 'ARQUEO_CIEGO_CIERRE', { db });
+      const actor = await requirePermission(req, 'ARQUEO_CIEGO_CIERRE', { db });
       const body = await readJsonBody(req);
-      const turnoEnArqueo = iniciarCierreTurno(db, body, actor);
+      const turnoEnArqueo = await runWithDbContext(buildActorRlsContext(actor), () =>
+        iniciarCierreTurno(db, body, actor)
+      );
       return sendJson(res, 200, turnoEnArqueo);
     }
 
     if (req.method === 'POST' && pathname === '/api/turnos/movimientos') {
-      const actor = requirePermission(req, 'REGISTRAR_MOVIMIENTO_CAJA', { db });
+      const actor = await requirePermission(req, 'REGISTRAR_MOVIMIENTO_CAJA', { db });
       const body = await readJsonBody(req);
-      const movimiento = registrarMovimientoCaja(db, body, actor);
+      const movimiento = await runWithDbContext(buildActorRlsContext(actor), () =>
+        registrarMovimientoCaja(db, body, actor)
+      );
       return sendJson(res, 201, movimiento);
     }
 
     if (req.method === 'GET' && pathname === '/api/turnos/resumen-supervisor') {
-      const actor = requirePermission(req, 'VER_TOTAL_CAJA_TURNO_ACTIVO', { db });
+      const actor = await requirePermission(req, 'VER_TOTAL_CAJA_TURNO_ACTIVO', { db });
       const turnoId = url.searchParams.get('turno_id');
       if (!turnoId) return sendJson(res, 400, { error: 'Debe indicar turno_id.' });
-      const resumen = obtenerResumenAcotadoSupervisor(db, turnoId, actor);
+      const resumen = await runWithDbContext(buildActorRlsContext(actor), () =>
+        obtenerResumenAcotadoSupervisor(db, turnoId, actor)
+      );
       return sendJson(res, 200, resumen);
     }
 
     if (req.method === 'POST' && pathname === '/api/turnos/cerrar-arqueo') {
-      const actor = requirePermission(req, 'ARQUEO_CIEGO_CIERRE', { db });
+      const actor = await requirePermission(req, 'ARQUEO_CIEGO_CIERRE', { db });
       const body = await readJsonBody(req);
-      const resultado = cerrarTurnoArqueoCiego(db, body, actor);
+      const resultado = await runWithDbContext(buildActorRlsContext(actor), () =>
+        cerrarTurnoArqueoCiego(db, body, actor)
+      );
       return sendJson(res, 200, resultado);
     }
 
@@ -397,14 +503,16 @@ async function handleRequest(req, res) {
     // VENTAS POR RUBRO, PAGOS COMBINADOS Y SINCRONIZACIÓN OFFLINE (POR EMPRESA)
     // =========================================================================
     if (req.method === 'GET' && pathname === '/api/ventas') {
-      const actor = requirePermission(req, 'VER_REPORTES_Y_DASHBOARD_VIVO', { db });
+      const actor = await requirePermission(req, 'VER_REPORTES_Y_DASHBOARD_VIVO', { db });
       const turnoId = url.searchParams.get('turno_id') || null;
       const limit = Number(url.searchParams.get('limit') || 25);
-      const ventas = listarVentasRecientes(db, {
-        empresaId: actor.empresa_id,
-        turno_id: turnoId,
-        limit,
-      });
+      const ventas = await runWithDbContext(buildActorRlsContext(actor), () =>
+        listarVentasRecientes(db, {
+          empresaId: actor.empresa_id,
+          turno_id: turnoId,
+          limit,
+        })
+      );
       return sendJson(res, 200, { ventas });
     }
 
@@ -414,29 +522,37 @@ async function handleRequest(req, res) {
       matchVentaId &&
       !['offline-sync', 'anular'].includes(matchVentaId[1])
     ) {
-      const actor = requirePermission(req, 'VER_REPORTES_Y_DASHBOARD_VIVO', { db });
-      const venta = obtenerVentaPorId(db, decodeURIComponent(matchVentaId[1]), actor);
+      const actor = await requirePermission(req, 'VER_REPORTES_Y_DASHBOARD_VIVO', { db });
+      const venta = await runWithDbContext(buildActorRlsContext(actor), () =>
+        obtenerVentaPorId(db, decodeURIComponent(matchVentaId[1]), actor)
+      );
       return sendJson(res, 200, venta);
     }
 
     if (req.method === 'POST' && pathname === '/api/ventas') {
-      const actor = requirePermission(req, 'REGISTRAR_VENTA', { db });
+      const actor = await requirePermission(req, 'REGISTRAR_VENTA', { db });
       const body = await readJsonBody(req);
-      const venta = registrarVenta(db, body, actor);
+      const venta = await runWithDbContext(buildActorRlsContext(actor), () =>
+        registrarVenta(db, body, actor)
+      );
       return sendJson(res, 201, venta);
     }
 
     if (req.method === 'POST' && pathname === '/api/ventas/offline-sync') {
-      const actor = requirePermission(req, 'REGISTRAR_VENTA', { db });
+      const actor = await requirePermission(req, 'REGISTRAR_VENTA', { db });
       const body = await readJsonBody(req);
-      const resultado = sincronizarVentasOffline(db, body, actor);
+      const resultado = await runWithDbContext(buildActorRlsContext(actor), () =>
+        sincronizarVentasOffline(db, body, actor)
+      );
       return sendJson(res, 200, resultado);
     }
 
     if (req.method === 'POST' && pathname === '/api/ventas/anular') {
-      const actor = requirePermission(req, 'ANULAR_VENTA_O_RUBRO', { db });
+      const actor = await requirePermission(req, 'ANULAR_VENTA_O_RUBRO', { db });
       const body = await readJsonBody(req);
-      const ventaAnulada = anularVenta(db, body, actor);
+      const ventaAnulada = await runWithDbContext(buildActorRlsContext(actor), () =>
+        anularVenta(db, body, actor)
+      );
       return sendJson(res, 200, ventaAnulada);
     }
 
@@ -444,7 +560,7 @@ async function handleRequest(req, res) {
     // TABLERO EN VIVO, FILTROS Y EXPORTACIÓN EXCEL / PDF (POR EMPRESA)
     // =========================================================================
     if (req.method === 'GET' && pathname === '/api/analitica/dashboard') {
-      const actor = requirePermission(req, 'VER_REPORTES_Y_DASHBOARD_VIVO', { db });
+      const actor = await requirePermission(req, 'VER_REPORTES_Y_DASHBOARD_VIVO', { db });
       const filtros = {
         empresa_id: actor.empresa_id,
         periodo: url.searchParams.get('periodo') || null,
@@ -455,12 +571,14 @@ async function handleRequest(req, res) {
         cajero_id: url.searchParams.get('cajero_id') || null,
         rubro_id: url.searchParams.get('rubro_id') || null,
       };
-      const dashboard = obtenerDashboardEnVivo(db, filtros);
+      const dashboard = await runWithDbContext(buildActorRlsContext(actor), () =>
+        obtenerDashboardEnVivo(db, filtros)
+      );
       return sendJson(res, 200, dashboard);
     }
 
     if (req.method === 'GET' && pathname === '/api/analitica/exportar') {
-      const actor = requirePermission(req, 'EXPORTAR_EXCEL_PDF', { db });
+      const actor = await requirePermission(req, 'EXPORTAR_EXCEL_PDF', { db });
       const formato = url.searchParams.get('formato') || 'excel';
       const filtros = {
         empresa_id: actor.empresa_id,
@@ -470,7 +588,9 @@ async function handleRequest(req, res) {
         cajero_id: url.searchParams.get('cajero_id') || null,
         rubro_id: url.searchParams.get('rubro_id') || null,
       };
-      const archivo = exportarReporte(db, filtros, formato);
+      const archivo = await runWithDbContext(buildActorRlsContext(actor), () =>
+        exportarReporte(db, filtros, formato)
+      );
       res.writeHead(200, {
         'Content-Type': archivo.contentType,
         'Content-Disposition': `attachment; filename="${archivo.filename}"`,
@@ -497,29 +617,6 @@ async function handleRequest(req, res) {
       }
     }
 
-    // =========================================================================
-    // SERVIDOR DE ARCHIVOS ESTÁTICOS FRONTEND
-    // =========================================================================
-    if (req.method === 'GET' && !pathname.startsWith('/api/')) {
-      const cleanPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-      const filePath = path.join(FRONTEND_DIR, cleanPath);
-      if (
-        filePath.startsWith(FRONTEND_DIR) &&
-        fs.existsSync(filePath) &&
-        fs.statSync(filePath).isFile()
-      ) {
-        const ext = path.extname(filePath).toLowerCase();
-        const mimeTypes = {
-          '.html': 'text/html; charset=utf-8',
-          '.js': 'application/javascript; charset=utf-8',
-          '.css': 'text/css; charset=utf-8',
-          '.json': 'application/json; charset=utf-8',
-        };
-        res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'text/plain; charset=utf-8' });
-        return res.end(fs.readFileSync(filePath));
-      }
-    }
-
     return sendJson(res, 404, { error: `Ruta no encontrada: ${req.method} ${pathname}` });
   } catch (err) {
     const status = err.statusCode || 400;
@@ -533,11 +630,20 @@ function createServer() {
 
 if (require.main === module) {
   const PORT = process.env.PORT || 4000;
-  getDb();
-  const server = createServer();
-  server.listen(PORT, () => {
-    console.log(`Servidor Caja y Arqueo Multi-Tenant activo en http://localhost:${PORT}`);
-  });
+  const db = getDb();
+  Promise.resolve(typeof db.ensureReady === 'function' ? db.ensureReady() : null)
+    .then(() => {
+      const server = createServer();
+      server.listen(PORT, () => {
+        console.log(
+          `Servidor Caja y Arqueo (${db.isPostgres ? 'PostgreSQL/Supabase' : 'SQLite local'}) activo en http://localhost:${PORT}`
+        );
+      });
+    })
+    .catch((err) => {
+      console.error('Error al inicializar la base de datos:', err);
+      process.exit(1);
+    });
 }
 
 module.exports = { createServer, handleRequest };

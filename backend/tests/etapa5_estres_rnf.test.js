@@ -16,11 +16,11 @@ describe('Etapa 5: Certificación RNF (Estrés 90 Días, Latencia <1s/≤2s, Con
   let turno;
   let tmpBackupDir;
 
-  before(() => {
+  before(async () => {
     db = createDatabase(':memory:');
     setDb(db);
-    cajero = db.prepare("SELECT * FROM usuarios WHERE username = 'lucas'").get();
-    turno = abrirTurnoCaja(
+    cajero = await db.get("SELECT * FROM usuarios WHERE username = 'lucas'");
+    turno = await abrirTurnoCaja(
       db,
       { puesto_caja: 'CAJA-STRESS', nombre_turno: 'MANANA', fondo_inicial: 25000 },
       cajero
@@ -28,12 +28,12 @@ describe('Etapa 5: Certificación RNF (Estrés 90 Días, Latencia <1s/≤2s, Con
     tmpBackupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'caja-backup-'));
   });
 
-  after(() => {
-    db.close();
+  after(async () => {
+    await db.close();
     fs.rmSync(tmpBackupDir, { recursive: true, force: true });
   });
 
-  it('1. Certificación RNF-01: Soporta ráfaga de 180 tickets distribuidos en 90 días con latencia <50ms por cobro y <200ms en Dashboard', () => {
+  it('1. Certificación RNF-01: Soporta ráfaga de 180 tickets distribuidos en 90 días con latencia <50ms por cobro y <200ms en Dashboard', async () => {
     const rubros = ['rub-almacen', 'rub-bebidas', 'rub-lacteos', 'rub-fiambreria', 'rub-panaderia', 'rub-limpieza'];
     const medios = ['EFECTIVO', 'DEBITO', 'CREDITO', 'QR_TRANSFERENCIA'];
 
@@ -51,7 +51,7 @@ describe('Etapa 5: Certificación RNF (Estrés 90 Días, Latencia <1s/≤2s, Con
       const subtotal = 1500 + (i % 10) * 500;
 
       const t0 = performance.now();
-      registrarVenta(
+      await registrarVenta(
         db,
         {
           turno_id: turno.id,
@@ -70,7 +70,7 @@ describe('Etapa 5: Certificación RNF (Estrés 90 Días, Latencia <1s/≤2s, Con
 
     // Medición de consulta completa de Dashboard con 90 días de historia
     const tDash0 = performance.now();
-    const dash = obtenerDashboardEnVivo(db, {});
+    const dash = await obtenerDashboardEnVivo(db, {});
     const dashMs = performance.now() - tDash0;
 
     assert.ok(dashMs <= 2000, `RNF-01: Dashboard tardó ${dashMs.toFixed(2)}ms (límite 2000ms)`);
@@ -79,10 +79,10 @@ describe('Etapa 5: Certificación RNF (Estrés 90 Días, Latencia <1s/≤2s, Con
     assert.ok(dash.ventas_por_hora.length >= 10, 'Debe consolidar las franjas horarias (RF-14)');
   });
 
-  it('2. Mitigación de Riesgo R01: Al sincronizar ventas Offline que superan el límite de fiado de un cliente, registra alerta en Audit Log', () => {
+  it('2. Mitigación de Riesgo R01: Al sincronizar ventas Offline que superan el límite de fiado de un cliente, registra alerta en Audit Log', async () => {
     // Cliente cli-03 (Marta Vecina) tiene límite $25.000 y saldo deudor $5.000 (disponible $20.000)
     // En modo offline se cobra una venta de $22.000 en cuenta corriente: se acepta para no perder el registro y dispara alerta al Dueño
-    const syncRes = sincronizarVentasOffline(
+    const syncRes = await sincronizarVentasOffline(
       db,
       {
         ventas: [
@@ -101,14 +101,14 @@ describe('Etapa 5: Certificación RNF (Estrés 90 Días, Latencia <1s/≤2s, Con
 
     assert.equal(syncRes.sincronizadas, 1);
 
-    const alertaLog = db
-      .prepare("SELECT * FROM audit_logs WHERE accion = 'EXCESO_LIMITE_FIADO_OFFLINE' AND entidad_id = 'cli-03'")
-      .get();
+    const alertaLog = await db.get(
+      "SELECT * FROM audit_logs WHERE accion = 'EXCESO_LIMITE_FIADO_OFFLINE' AND entidad_id = 'cli-03'"
+    );
     assert.ok(alertaLog, 'Debe haberse generado la alerta de exceso de límite offline en audit_logs');
   });
 
-  it('3. Respaldo en Caliente (Hot Backup VACUUM INTO): Genera copia íntegra de la base de datos sin detener la operación', () => {
-    const resultado = realizarBackupBaseDatos(db, tmpBackupDir);
+  it('3. Respaldo en Caliente (Hot Backup VACUUM INTO): Genera copia íntegra de la base de datos sin detener la operación', async () => {
+    const resultado = await realizarBackupBaseDatos(db, tmpBackupDir);
     assert.ok(fs.existsSync(resultado.archivo), 'El archivo de backup SQLite debe existir en disco');
     assert.ok(resultado.tamano_bytes > 4096, 'El archivo de backup debe contener la estructura y los datos');
   });
