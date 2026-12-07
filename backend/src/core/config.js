@@ -34,6 +34,8 @@ const config = {
     .trim()
     .toLowerCase(),
   initialSoportePassword: process.env.INITIAL_SOPORTE_PASSWORD || '9999',
+  analyticsAnonSalt:
+    process.env.ANALYTICS_ANON_SALT || 'caja-arqueo-anon-salt-2026-default-key',
 };
 
 module.exports = { config };

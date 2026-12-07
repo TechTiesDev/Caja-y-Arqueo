@@ -5,6 +5,8 @@ const { authModule } = require('./modules/auth/auth.module');
 const { auditModule } = require('./modules/audit/audit.module');
 const { storageModule } = require('./modules/storage/storage.module');
 const { cajaArqueoModule } = require('./modules/caja-arqueo/caja-arqueo.module');
+const { createAnalyticsExportModule } = require('./modules/analytics-export/analytics-export.module');
+const { fetchCajaArqueoRawTransactions } = require('./modules/analytics-export/caja-arqueo.provider');
 
 function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
@@ -48,11 +50,17 @@ function createModularApp({ db = null, extraModules = [] } = {}) {
     dbGetter: () => db || getDb(),
   });
 
-  // Registro de los 4 Módulos Transversales del Core Blueprint
+  // Registro de los 5 Módulos Transversales del Core Blueprint
   registry.register(tenancyModule);
   registry.register(authModule);
   registry.register(auditModule);
   registry.register(storageModule);
+  registry.register(
+    createAnalyticsExportModule({
+      proyecto: 'caja_arqueo',
+      fetchRawTransactions: fetchCajaArqueoRawTransactions,
+    })
+  );
 
   // Registro del Módulo de Dominio Caja y Arqueo
   registry.register(cajaArqueoModule);

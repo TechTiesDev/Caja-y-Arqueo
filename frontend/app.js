@@ -188,11 +188,14 @@ function switchSoporteSubTab(subTab) {
   document.getElementById('soporte-pane-usuarios').classList.toggle('hidden', subTab !== 'usuarios');
   const paneStorage = document.getElementById('soporte-pane-storage');
   if (paneStorage) paneStorage.classList.toggle('hidden', subTab !== 'storage');
+  const paneAnalytics = document.getElementById('soporte-pane-analytics');
+  if (paneAnalytics) paneAnalytics.classList.toggle('hidden', subTab !== 'analytics');
   toggleSidebar(false);
 
   if (subTab === 'empresas') loadEmpresasSoporte();
   if (subTab === 'usuarios') loadUsuariosSoporte();
   if (subTab === 'storage') loadStorageAndBackupsSoporte();
+  if (subTab === 'analytics') loadAnalyticsSoporte();
 }
 
 function clearRestrictedPanelsDOM(rol) {
@@ -497,6 +500,58 @@ async function loadStorageAndBackupsSoporte() {
     }
   } catch (err) {
     showToast(err.message, true);
+  }
+}
+
+async function loadAnalyticsSoporte() {
+  try {
+    if (!state.empresasSoporteCache.length) {
+      const resEmp = await apiFetch('/api/auth/empresas');
+      state.empresasSoporteCache = resEmp.empresas || [];
+    }
+    const sel = document.getElementById('sop-ana-empresa');
+    if (sel) {
+      const prev = sel.value;
+      sel.innerHTML =
+        '<option value="">Todas las empresas</option>' +
+        state.empresasSoporteCache
+          .map((e) => `<option value="${e.id}">${e.nombre}</option>`)
+          .join('');
+      sel.value = prev;
+    }
+    await previewAnalyticsSoporte();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function buildAnalyticsQueryParams() {
+  const qs = new URLSearchParams();
+  const desde = document.getElementById('sop-ana-desde')?.value || '';
+  const hasta = document.getElementById('sop-ana-hasta')?.value || '';
+  const empId = document.getElementById('sop-ana-empresa')?.value || '';
+  if (desde) qs.set('desde', desde);
+  if (hasta) qs.set('hasta', hasta);
+  if (empId) qs.set('empresa_id', empId);
+  return qs;
+}
+
+async function previewAnalyticsSoporte() {
+  const box = document.getElementById('sop-ana-preview-box');
+  if (!box) return;
+  try {
+    const qs = buildAnalyticsQueryParams();
+    const res = await apiFetch(`/api/v1/sistema/analytics/preview?${qs.toString()}`);
+    const d = res.data || res;
+    box.innerHTML = `
+      <strong>Proyecto:</strong> ${d.proyecto}<br/>
+      <strong>Empresas incluidas:</strong> ${d.total_empresas}<br/>
+      <strong>Operaciones a exportar:</strong> ${d.total_filas}<br/>
+      <strong>Monto total agregado:</strong> $${Number(d.monto_total || 0).toLocaleString('es-AR')}<br/>
+      <strong>Cobertura geográfica (localidad):</strong> ${d.cobertura_localidad_pct}%
+    `;
+  } catch (err) {
+    box.textContent = err.message;
   }
 }
 
@@ -1854,6 +1909,40 @@ window.addEventListener('DOMContentLoaded', async () => {
         const res = await apiFetch('/api/v1/sistema/storage/backup');
         const manifest = res.data?.manifest || res.manifest || {};
         showToast(`Manifiesto exportado (${manifest.total_archivos || 0} archivos).`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+  }
+
+  const btnAnaPreview = document.getElementById('btn-sop-ana-preview');
+  if (btnAnaPreview) {
+    btnAnaPreview.onclick = previewAnalyticsSoporte;
+  }
+
+  const btnAnaZip = document.getElementById('btn-sop-ana-zip');
+  if (btnAnaZip) {
+    btnAnaZip.onclick = async () => {
+      try {
+        const qs = buildAnalyticsQueryParams();
+        qs.set('tipo', 'zip');
+        const res = await fetch(`/api/v1/sistema/analytics/export?${qs.toString()}`, {
+          headers: { Authorization: `Bearer ${state.token}` },
+        });
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error?.message || `Error HTTP ${res.status}`);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `analitica_demografica_caja_arqueo_${new Date().toISOString().slice(0, 10)}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('✔ Paquete demográfico anonimizado (.zip) descargado.');
       } catch (err) {
         showToast(err.message, true);
       }

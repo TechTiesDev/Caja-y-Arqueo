@@ -111,6 +111,7 @@
       <button class="nav-tab sidebar-btn" data-soporte-tab="password">🔑 Cambio de Contraseña</button>
       <button class="nav-tab sidebar-btn" data-soporte-tab="usuarios">👥 Usuarios Soporte</button>
       <button class="nav-tab sidebar-btn" data-soporte-tab="storage">💾 Almacenamiento y Backup</button>
+      <button class="nav-tab sidebar-btn" data-soporte-tab="analytics">📊 Analítica Demográfica</button>
     </div>
 
     <div class="sidebar-footer">
@@ -221,6 +222,44 @@
               </thead>
               <tbody id="tbody-backups-soporte"></tbody>
             </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sub-vista 5: Analítica Demográfica Anonimizada (Exclusivo SOPORTE) -->
+      <div id="soporte-pane-analytics" class="soporte-pane hidden">
+        <div class="two-col-grid">
+          <div class="card">
+            <h2>Exportar Datos Demográficos (CSV Anonimizado)</h2>
+            <p class="muted-note">
+              Genera los archivos <code>01_resumen_metricas.csv</code> y
+              <code>02_transacciones_anonimizadas.csv</code> sin datos personales (PII), con IDs seudonimizados
+              vía HMAC-SHA256.
+            </p>
+            <div class="form-stack mt-16">
+              <label for="sop-ana-desde">Fecha Desde</label>
+              <input type="date" id="sop-ana-desde" class="input-xl" />
+              <label for="sop-ana-hasta">Fecha Hasta</label>
+              <input type="date" id="sop-ana-hasta" class="input-xl" />
+              <label for="sop-ana-empresa">Empresa</label>
+              <select id="sop-ana-empresa" class="input-xl">
+                <option value="">Todas las empresas</option>
+              </select>
+              <button type="button" id="btn-sop-ana-preview" class="btn-secondary">
+                🔍 Previsualizar Cobertura
+              </button>
+              <button type="button" id="btn-sop-ana-zip" class="btn-primary-xl">
+                📊 Descargar Paquete Anonimizado (.zip)
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Resumen Previo a la Descarga</h2>
+            <p class="muted-note" id="sop-ana-preview-box">
+              Presione "Previsualizar Cobertura" para verificar la cantidad de filas, empresas incluidas y
+              cobertura geográfica.
+            </p>
           </div>
         </div>
       </div>
