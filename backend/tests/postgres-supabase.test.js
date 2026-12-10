@@ -8,6 +8,7 @@ const {
   createDatabase,
   setDb,
   cleanPgConnectionString,
+  sanitizeDatabaseUrl,
   convertPlaceholdersToPg,
   isValidUuid,
 } = require('../src/db/database');
@@ -299,5 +300,72 @@ describe('PostgreSQL 17 / Supabase Multi-Schema & PgBouncer (6543): Certificaci�
     assert.ok(audit.data.logs.length >= 1);
     assert.equal(typeof audit.data.logs[0].timestamp, 'string');
     assert.match(audit.data.logs[0].timestamp, /^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it('3. Fail-Fast en Render, Sanitización de DATABASE_URL, db_engine en /health y Persistencia de Contraseña tras reinicio', async () => {
+    // 3a. /api/health y /api/v1/health reportan db_engine='postgresql' y db_host sin credenciales
+    const h1 = await httpReq('/api/health');
+    assert.equal(h1.status, 200);
+    assert.equal(h1.data.db_engine, 'postgresql');
+    assert.equal(h1.data.db_host, 'aws-1-sa-east-1.pooler.supabase.com');
+
+    const h2 = await httpReq('/api/v1/health');
+    assert.equal(h2.status, 200);
+    assert.equal(h2.data.data.db_engine, 'postgresql');
+    assert.equal(h2.data.data.db_host, 'aws-1-sa-east-1.pooler.supabase.com');
+
+    // 3b. Sanitización de DATABASE_URL con comillas accidentales y espacios
+    assert.equal(
+      sanitizeDatabaseUrl('  "postgresql://user:pass@host:6543/postgres"  '),
+      'postgresql://user:pass@host:6543/postgres'
+    );
+
+    // 3c. Fail-Fast con RENDER=true sin DATABASE_URL -> debe lanzar Error fatal y NO abrir SQLite
+    const prevRender = process.env.RENDER;
+    const prevDbUrl = process.env.DATABASE_URL;
+    try {
+      process.env.RENDER = 'true';
+      delete process.env.DATABASE_URL;
+      assert.throws(() => createDatabase(), /FATAL: DATABASE_URL PostgreSQL obligatoria/);
+    } finally {
+      if (prevRender === undefined) delete process.env.RENDER;
+      else process.env.RENDER = prevRender;
+      if (prevDbUrl !== undefined) process.env.DATABASE_URL = prevDbUrl;
+    }
+
+    // 3d. Cambiar contraseña de SOPORTE, volver a correr ensureReady() y verificar que se conserva la nueva clave
+    const loginSop = await httpReq('/api/v1/auth/login', {
+      method: 'POST',
+      body: { identifier: 'soporte@cajayarqueo.com', password: process.env.INITIAL_SOPORTE_PASSWORD || '9999' },
+    });
+    assert.equal(loginSop.status, 200);
+    const tokSop = loginSop.data.data.access_token;
+
+    const chgRes = await httpReq('/api/v1/auth/change-password', {
+      method: 'POST',
+      token: tokSop,
+      body: {
+        current_password: process.env.INITIAL_SOPORTE_PASSWORD || '9999',
+        new_password: 'NuevaClaveSoporte2026!',
+      },
+    });
+    assert.equal(chgRes.status, 200);
+
+    // Simular reinicio de servidor forzando re-ejecución de ensureReady()
+    pgDb.initPromise = null;
+    await pgDb.ensureReady();
+
+    // Debe entrar con la nueva contraseña y rechazar la anterior
+    const loginNew = await httpReq('/api/v1/auth/login', {
+      method: 'POST',
+      body: { identifier: 'soporte@cajayarqueo.com', password: 'NuevaClaveSoporte2026!' },
+    });
+    assert.equal(loginNew.status, 200);
+
+    const loginOld = await httpReq('/api/v1/auth/login', {
+      method: 'POST',
+      body: { identifier: 'soporte@cajayarqueo.com', password: process.env.INITIAL_SOPORTE_PASSWORD || '9999' },
+    });
+    assert.equal(loginOld.status, 401);
   });
 });

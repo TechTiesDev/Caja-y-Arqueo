@@ -1,4 +1,4 @@
-const { getDb } = require('./core/database');
+const { getDb, getSafeDbHost } = require('./db/database');
 const { ModuleRegistry } = require('./core/module-registry');
 const { tenancyModule } = require('./modules/tenancy/tenancy.module');
 const { authModule } = require('./modules/auth/auth.module');
@@ -84,10 +84,13 @@ function createModularApp({ db = null, extraModules = [] } = {}) {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
     if (req.method === 'GET' && url.pathname === '/api/v1/health') {
+      const activeDb = db || getDb();
       return sendJson(res, 200, {
         ok: true,
         data: {
           status: 'healthy',
+          db_engine: activeDb.isPostgres ? 'postgresql' : 'sqlite',
+          db_host: getSafeDbHost(activeDb),
           architecture: 'Core Blueprint Modular Multi-Tenant',
           domain: 'Caja y Arqueo (Sin Stock)',
           modules: registry.listModules(),

@@ -92,15 +92,26 @@ function sanitizePgParams(params = []) {
  * Limpia parámetros de query incompatibles con Supabase Transaction Pooler (puerto 6543 / Supavisor),
  * como `pgbouncer=true`, `schema=...` u `options=...`, ya que el adaptador fija `search_path` con `SET LOCAL`.
  */
+function sanitizeDatabaseUrl(rawUrl) {
+  return String(rawUrl || '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
+}
+
+function getSafeDbHost(db) {
+  if (!db || !db.isPostgres) return 'local-sqlite';
+  return db.dbHost || 'postgresql-remote';
+}
+
 function cleanPgConnectionString(rawUrl) {
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(sanitizeDatabaseUrl(rawUrl));
     parsed.searchParams.delete('pgbouncer');
     parsed.searchParams.delete('schema');
     parsed.searchParams.delete('options');
     return parsed.toString();
   } catch {
-    return rawUrl;
+    return sanitizeDatabaseUrl(rawUrl);
   }
 }
 
@@ -128,6 +139,12 @@ function createPostgresAdapter(connectionString, customPool = null) {
 
   const cleanUrl = cleanPgConnectionString(connectionString || '');
   const useSsl = cleanUrl && !isLocalPostgresUrl(cleanUrl);
+  let dbHost = 'postgresql-remote';
+  try {
+    dbHost = new URL(cleanUrl).hostname || 'postgresql-remote';
+  } catch {
+    dbHost = 'postgresql-remote';
+  }
 
   const pool =
     customPool ||
@@ -189,6 +206,7 @@ function createPostgresAdapter(connectionString, customPool = null) {
   const adapter = {
     isPostgres: true,
     dialect: 'postgres',
+    dbHost,
     pool,
     defaultEmpresaId: PG_DEFAULT_EMPRESA_ID,
     initPromise: null,
@@ -251,6 +269,7 @@ function createPostgresAdapter(connectionString, customPool = null) {
           await seedDefaults(adapter);
         }).catch((err) => {
           adapter.initPromise = null;
+          console.error('FATAL_POSTGRES_CONNECTION:', err.message);
           throw err;
         });
       }
@@ -439,39 +458,22 @@ function seedCompanyCatalogsSyncSqlite(sqlite, empresaId, useFixedIds = false) {
 }
 
 function seedInitialSoporteSyncSqlite(sqlite) {
+  const anySoporte = sqlite.prepare("SELECT id FROM usuarios WHERE rol = 'SOPORTE' LIMIT 1").get();
+  if (anySoporte) return;
+
   const soporteEmail = (process.env.INITIAL_SOPORTE_EMAIL || 'soporte@cajayarqueo.com')
     .trim()
     .toLowerCase();
   const soportePassword = process.env.INITIAL_SOPORTE_PASSWORD || '9999';
   const hashed = hashPin(soportePassword);
 
-  const soporteExistente = sqlite
-    .prepare("SELECT id, email, password_hash, pin_hash FROM usuarios WHERE id = 'usr-soporte-01'")
-    .get();
-
-  if (!soporteExistente) {
-    const anySoporte = sqlite.prepare("SELECT id FROM usuarios WHERE rol = 'SOPORTE' LIMIT 1").get();
-    if (!anySoporte) {
-      sqlite
-        .prepare(
-          `INSERT INTO usuarios (id, proyecto, empresa_id, nombre, username, email, pin_hash, password_hash, rol, activo)
-           VALUES ('usr-soporte-01', 'global', NULL, 'Soporte', 'soporte', ?, ?, ?, 'SOPORTE', 1)`
-        )
-        .run(soporteEmail, hashed, hashed);
-    }
-  } else if (
-    soporteExistente.email === 'soporte@modular.local' ||
-    !soporteExistente.pin_hash ||
-    !soporteExistente.password_hash
-  ) {
-    sqlite
-      .prepare(
-        `UPDATE usuarios
-         SET email = ?, pin_hash = ?, password_hash = ?, activo = 1
-         WHERE id = 'usr-soporte-01'`
-      )
-      .run(soporteEmail, hashed, hashed);
-  }
+  sqlite
+    .prepare(
+      `INSERT INTO usuarios (id, proyecto, empresa_id, nombre, username, email, pin_hash, password_hash, rol, activo)
+       VALUES ('usr-soporte-01', 'global', NULL, 'Soporte', 'soporte', ?, ?, ?, 'SOPORTE', 1)
+       ON CONFLICT DO NOTHING`
+    )
+    .run(soporteEmail, hashed, hashed);
 }
 
 function seedDefaultsSyncSqlite(sqlite) {
@@ -691,15 +693,23 @@ function createDatabase(target) {
   }
 
   if (typeof target === 'string') {
-    if (target.startsWith('postgres://') || target.startsWith('postgresql://')) {
-      return createPostgresAdapter(target);
+    const cleanTarget = sanitizeDatabaseUrl(target);
+    if (cleanTarget.startsWith('postgres://') || cleanTarget.startsWith('postgresql://')) {
+      return createPostgresAdapter(cleanTarget);
     }
     return createSqliteAdapter(target);
   }
 
-  const envDatabaseUrl = (process.env.DATABASE_URL || '').trim();
+  const envDatabaseUrl = sanitizeDatabaseUrl(process.env.DATABASE_URL);
   if (envDatabaseUrl.startsWith('postgres://') || envDatabaseUrl.startsWith('postgresql://')) {
     return createPostgresAdapter(envDatabaseUrl);
+  }
+
+  // Fail-Fast obligatorio en producción/Render: prohibido caer en silencio a SQLite efímero
+  if (process.env.RENDER === 'true' || process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'FATAL: DATABASE_URL PostgreSQL obligatoria en Render/producción. Abortando para evitar fallback a SQLite efímero.'
+    );
   }
 
   return createSqliteAdapter(process.env.DB_PATH || DEFAULT_DB_PATH);
@@ -722,6 +732,8 @@ module.exports = {
   PG_DEFAULT_EMPRESA_ID,
   isValidUuid,
   getDefaultEmpresaId,
+  getSafeDbHost,
+  sanitizeDatabaseUrl,
   runWithDbContext,
   convertPlaceholdersToPg,
   cleanPgConnectionString,

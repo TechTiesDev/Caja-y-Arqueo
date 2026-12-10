@@ -1,7 +1,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { getDb, getDefaultEmpresaId, runWithDbContext } = require('./db/database');
+const { getDb, getDefaultEmpresaId, getSafeDbHost, runWithDbContext } = require('./db/database');
 const { verifyPin, issueSessionTokens } = require('./utils/crypto');
 const { requirePermission, getCurrentUser, extractUserFromRequest } = require('./middleware/rbac');
 const {
@@ -122,6 +122,8 @@ async function handleRequest(req, res) {
       }
       return sendJson(res, 200, {
         status: 'ok',
+        db_engine: db.isPostgres ? 'postgresql' : 'sqlite',
+        db_host: getSafeDbHost(db),
         engine: db.dialect || (db.isPostgres ? 'postgres' : 'sqlite'),
         multitenant: true,
         modoSinStock: true,
@@ -634,18 +636,24 @@ function createServer() {
 
 if (require.main === module) {
   const PORT = process.env.PORT || 4000;
-  const db = getDb();
+  let db;
+  try {
+    db = getDb();
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
   Promise.resolve(typeof db.ensureReady === 'function' ? db.ensureReady() : null)
     .then(() => {
       const server = createServer();
       server.listen(PORT, () => {
         console.log(
-          `Servidor Caja y Arqueo (${db.isPostgres ? 'PostgreSQL/Supabase' : 'SQLite local'}) activo en http://localhost:${PORT}`
+          `Servidor Caja y Arqueo [db_engine=${db.isPostgres ? 'postgresql' : 'sqlite'} db_host=${getSafeDbHost(db)}] activo en http://localhost:${PORT}`
         );
       });
     })
     .catch((err) => {
-      console.error('Error al inicializar la base de datos:', err);
+      console.error('FATAL: Error al inicializar la base de datos:', err);
       process.exit(1);
     });
 }
