@@ -106,7 +106,7 @@
       <button class="nav-tab sidebar-btn" data-view="dashboard" id="tab-dashboard">Métricas</button>
       <button class="nav-tab sidebar-btn" data-view="catalogo" id="tab-catalogo">Catálogo</button>
       <button class="nav-tab sidebar-btn" data-view="personal" id="tab-personal">Personal</button>
-      <button class="nav-tab sidebar-btn" data-view="auditoria" id="tab-auditoria">Auditoría</button>
+      <button class="nav-tab sidebar-btn" data-view="auditoria" id="tab-auditoria">Historial y Auditoría</button>
     </div>
 
     <!-- Menú Exclusivo de Soporte Fuera de Empresa (5.1) -->
@@ -316,6 +316,10 @@
             <label for="arq-credito">Tarjeta Crédito ($)</label>
             <input type="number" id="arq-credito" value="" placeholder="$ 0" min="0" step="any" />
           </div>
+          <div class="arqueo-field-box" id="box-arq-qr" data-campo="qr">
+            <label for="arq-qr">QR ($)</label>
+            <input type="number" id="arq-qr" value="" placeholder="$ 0" min="0" step="any" />
+          </div>
           <div class="arqueo-field-box" id="box-arq-cuenta_corriente" data-campo="cuenta_corriente">
             <label for="arq-fiado">Cuenta Corriente ($)</label>
             <input type="number" id="arq-fiado" value="" placeholder="$ 0" min="0" step="any" />
@@ -433,12 +437,16 @@
       </div>
 
       <div class="wizard-step" id="mov-step-3">
-        <div class="touch-grid" id="grid-mov-destinatarios"></div>
+        <div id="grid-mov-contraparte-tipo" class="touch-grid"></div>
+        <div class="touch-grid mt-16" id="grid-mov-destinatarios"></div>
 
-        <div class="mt-16" id="wrap-mov-custom-dest">
-          <input type="text" id="input-mov-custom-dest" class="input-xl"
-            placeholder="O escriba el nombre del proveedor / persona..." />
-          <button type="button" id="btn-mov-step3-next" class="btn-primary-xl mt-16">Siguiente ➡</button>
+        <div class="mt-16 hidden" id="wrap-mov-nuevo-proveedor">
+          <button type="button" id="btn-toggle-nuevo-proveedor" class="btn-secondary">+ Nuevo Proveedor</button>
+          <div id="form-nuevo-proveedor-inline" class="form-stack mt-12 hidden">
+            <input type="text" id="input-nuevo-prov-nombre" class="input-xl" placeholder="Nombre del proveedor (Ej: Distribuidora Sur)" />
+            <input type="text" id="input-nuevo-prov-tel" class="input-xl" placeholder="Teléfono (opcional)" />
+            <button type="button" id="btn-guardar-nuevo-proveedor" class="btn-primary-xl">Guardar Proveedor</button>
+          </div>
         </div>
       </div>
 
@@ -694,6 +702,27 @@
          VISTA INDEPENDIENTE: AUDITORÍA Y CONTROL DE TICKETS
          ==================================================================== -->
     <section id="view-auditoria" class="view-section">
+      <div class="card mb-16">
+        <div class="dashboard-toolbar">
+          <h2>Historial Unificado de Movimientos</h2>
+          <button type="button" id="btn-refrescar-historial" class="btn-outline-sm">Actualizar</button>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="data-table mt-12">
+            <thead>
+              <tr>
+                <th>Fecha / Hora</th>
+                <th>Tipo</th>
+                <th>Monto</th>
+                <th>Contraparte</th>
+                <th>Usuario que registra</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-historial-movimientos"></tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="two-col-grid">
         <div class="card">
           <div class="dashboard-toolbar">

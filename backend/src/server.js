@@ -11,6 +11,8 @@ const {
   eliminarRubro,
   crearEmpleado,
   crearClienteFiado,
+  listarProveedores,
+  crearProveedor,
 } = require('./services/catalogos.service');
 const { listarAuditoria, registrarAuditoria } = require('./services/audit.service');
 const {
@@ -19,6 +21,7 @@ const {
   obtenerTurnosEnArqueo,
   iniciarCierreTurno,
   registrarMovimientoCaja,
+  listarMovimientosCaja,
   obtenerResumenAcotadoSupervisor,
   cerrarTurnoArqueoCiego,
 } = require('./services/turnos.service');
@@ -406,6 +409,23 @@ async function handleRequest(req, res) {
       return sendJson(res, 201, nuevoCliente);
     }
 
+    if (req.method === 'GET' && pathname === '/api/catalogos/proveedores') {
+      const actor = await getCurrentUser(req, { db });
+      const proveedores = await runWithDbContext(buildActorRlsContext(actor), () =>
+        listarProveedores(db, actor.empresa_id)
+      );
+      return sendJson(res, 200, { proveedores });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/catalogos/proveedores') {
+      const actor = await requirePermission(req, 'REGISTRAR_MOVIMIENTO_CAJA', { db });
+      const body = await readJsonBody(req);
+      const nuevoProv = await runWithDbContext(buildActorRlsContext(actor), () =>
+        crearProveedor(db, body, actor)
+      );
+      return sendJson(res, 201, nuevoProv);
+    }
+
     // =========================================================================
     // AUDITORÍA DE LA EMPRESA ACTIVA
     // =========================================================================
@@ -475,6 +495,16 @@ async function handleRequest(req, res) {
         iniciarCierreTurno(db, body, actor)
       );
       return sendJson(res, 200, turnoEnArqueo);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/turnos/movimientos') {
+      const actor = await requirePermission(req, 'VER_AUDIT_LOGS', { db });
+      const turnoId = url.searchParams.get('turno_id') || null;
+      const limit = Number(url.searchParams.get('limit') || 50);
+      const movimientos = await runWithDbContext(buildActorRlsContext(actor), () =>
+        listarMovimientosCaja(db, actor.empresa_id, { limit, turno_id: turnoId })
+      );
+      return sendJson(res, 200, { movimientos });
     }
 
     if (req.method === 'POST' && pathname === '/api/turnos/movimientos') {

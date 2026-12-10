@@ -164,9 +164,9 @@ function createPostgresAdapter(connectionString, customPool = null) {
     const empresaId = isValidUuid(store.empresaId) ? store.empresaId : '';
     const userId = isValidUuid(store.userId) ? store.userId : '';
 
-    await client.query('SET LOCAL search_path TO caja_arqueo, core, public');
     await client.query(
       `SELECT
+         set_config('search_path', 'caja_arqueo, core, public', true),
          set_config('app.current_proyecto', $1, true),
          set_config('app.current_user_role', $2, true),
          set_config('app.current_empresa_id', $3, true),
@@ -267,6 +267,7 @@ function createPostgresAdapter(connectionString, customPool = null) {
         adapter.initPromise = runWithDbContext({ bypassRls: true, proyecto: 'caja_arqueo' }, async () => {
           await seedInitialSoporte(adapter);
           await seedDefaults(adapter);
+          await ensureMigrationsPg(adapter);
         }).catch((err) => {
           adapter.initPromise = null;
           console.error('FATAL_POSTGRES_CONNECTION:', err.message);
@@ -311,6 +312,7 @@ function createSqliteAdapter(dbPath = DEFAULT_DB_PATH) {
 
   const schemaSql = fs.readFileSync(SCHEMA_PATH, 'utf8');
   sqlite.exec(schemaSql);
+  ensureSqliteMigrations(sqlite);
 
   let txDepth = 0;
   let txQueue = Promise.resolve();
@@ -447,7 +449,7 @@ function seedCompanyCatalogsSyncSqlite(sqlite, empresaId, useFixedIds = false) {
       ['mp-efectivo', 'EFECTIVO', 'Efectivo', 1, 0, 1, 1],
       ['mp-debito', 'DEBITO', 'Tarjeta de Débito', 0, 0, 0, 2],
       ['mp-credito', 'CREDITO', 'Tarjeta de Crédito', 0, 0, 0, 3],
-      ['mp-qr', 'QR_TRANSFERENCIA', 'Transferencia / QR (MP)', 0, 0, 0, 4],
+      ['mp-qr', 'QR_TRANSFERENCIA', 'QR', 0, 0, 0, 4],
       ['mp-fiado', 'CUENTA_CORRIENTE', 'Cuenta Corriente (Fiado)', 0, 1, 0, 5],
     ];
     for (const [fixedId, codigo, nombre, reqVuelto, reqCli, esEf, orden] of mediosBase) {
@@ -565,7 +567,7 @@ async function seedCompanyCatalogs(db, empresaId, useFixedIds = false) {
       ['01900000-0000-7000-8000-000000000201', 'mp-efectivo', 'EFECTIVO', 'Efectivo', true, false, true, 1],
       ['01900000-0000-7000-8000-000000000202', 'mp-debito', 'DEBITO', 'Tarjeta de Débito', false, false, false, 2],
       ['01900000-0000-7000-8000-000000000203', 'mp-credito', 'CREDITO', 'Tarjeta de Crédito', false, false, false, 3],
-      ['01900000-0000-7000-8000-000000000204', 'mp-qr', 'QR_TRANSFERENCIA', 'Transferencia / QR (MP)', false, false, false, 4],
+      ['01900000-0000-7000-8000-000000000204', 'mp-qr', 'QR_TRANSFERENCIA', 'QR', false, false, false, 4],
       ['01900000-0000-7000-8000-000000000205', 'mp-fiado', 'CUENTA_CORRIENTE', 'Cuenta Corriente (Fiado)', false, true, false, 5],
     ];
     for (const [pgFixedId, sqliteFixedId, codigo, nombre, reqVuelto, reqCli, esEf, orden] of mediosBase) {
@@ -713,6 +715,91 @@ function createDatabase(target) {
   }
 
   return createSqliteAdapter(process.env.DB_PATH || DEFAULT_DB_PATH);
+}
+
+function ensureSqliteMigrations(sqlite) {
+  const hasColumn = (table, col) =>
+    sqlite
+      .prepare(`PRAGMA table_info(${table})`)
+      .all()
+      .some((r) => r.name === col);
+
+  if (!hasColumn('turnos_caja', 'idempotency_key')) {
+    sqlite.exec('ALTER TABLE turnos_caja ADD COLUMN idempotency_key TEXT;');
+  }
+  if (!hasColumn('movimientos_caja', 'contraparte_tipo')) {
+    sqlite.exec('ALTER TABLE movimientos_caja ADD COLUMN contraparte_tipo TEXT;');
+  }
+  if (!hasColumn('movimientos_caja', 'contraparte_id')) {
+    sqlite.exec('ALTER TABLE movimientos_caja ADD COLUMN contraparte_id TEXT;');
+  }
+  if (!hasColumn('movimientos_caja', 'contraparte_nombre')) {
+    sqlite.exec('ALTER TABLE movimientos_caja ADD COLUMN contraparte_nombre TEXT;');
+  }
+  if (!hasColumn('movimientos_caja', 'idempotency_key')) {
+    sqlite.exec('ALTER TABLE movimientos_caja ADD COLUMN idempotency_key TEXT;');
+  }
+
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS proveedores (
+      id TEXT PRIMARY KEY,
+      empresa_id TEXT NOT NULL DEFAULT 'emp-default-01' REFERENCES empresas(id),
+      nombre TEXT NOT NULL,
+      telefono TEXT,
+      activo INTEGER NOT NULL DEFAULT 1 CHECK (activo IN (0, 1)),
+      creado_en TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      UNIQUE(empresa_id, nombre)
+    );
+    CREATE INDEX IF NOT EXISTS idx_proveedores_empresa ON proveedores(empresa_id, activo);
+    CREATE INDEX IF NOT EXISTS idx_movimientos_empresa_fecha ON movimientos_caja(empresa_id, creado_en DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_turnos_unico_abierto ON turnos_caja(empresa_id, puesto_caja) WHERE estado = 'ABIERTO';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_turnos_idempotency ON turnos_caja(empresa_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_movimientos_idempotency ON movimientos_caja(empresa_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+    UPDATE medios_pago SET nombre = 'QR' WHERE codigo = 'QR_TRANSFERENCIA' AND nombre <> 'QR';
+  `);
+}
+
+async function ensureMigrationsPg(db) {
+  // C1: Renombrar etiqueta visible Transferencia / QR -> QR manteniendo codigo QR_TRANSFERENCIA
+  try {
+    await db.run(
+      `UPDATE medios_pago SET nombre = 'QR' WHERE codigo = 'QR_TRANSFERENCIA' AND nombre <> 'QR'`
+    );
+  } catch (err) {
+    console.warn('MIGRATION_QR_LABEL_WARN:', err.message);
+  }
+
+  // E1 + C2: DDL idempotente (si el rol de app tiene permisos; de lo contrario ejecutar DB/supabase_c1_c2_e1.sql)
+  const ddlStatements = [
+    `CREATE TABLE IF NOT EXISTS caja_arqueo.proveedores (
+      id UUID PRIMARY KEY,
+      empresa_id UUID NOT NULL REFERENCES core.empresas(id) ON DELETE CASCADE,
+      nombre TEXT NOT NULL,
+      telefono TEXT,
+      activo BOOLEAN NOT NULL DEFAULT TRUE,
+      creado_en TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (empresa_id, nombre)
+    )`,
+    `ALTER TABLE caja_arqueo.turnos_caja ADD COLUMN IF NOT EXISTS idempotency_key TEXT`,
+    `ALTER TABLE caja_arqueo.movimientos_caja ADD COLUMN IF NOT EXISTS contraparte_tipo TEXT`,
+    `ALTER TABLE caja_arqueo.movimientos_caja ADD COLUMN IF NOT EXISTS contraparte_id UUID`,
+    `ALTER TABLE caja_arqueo.movimientos_caja ADD COLUMN IF NOT EXISTS contraparte_nombre TEXT`,
+    `ALTER TABLE caja_arqueo.movimientos_caja ADD COLUMN IF NOT EXISTS idempotency_key TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_proveedores_empresa ON caja_arqueo.proveedores(empresa_id, activo)`,
+    `CREATE INDEX IF NOT EXISTS idx_movimientos_empresa_fecha ON caja_arqueo.movimientos_caja(empresa_id, creado_en DESC)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_turnos_unico_abierto ON caja_arqueo.turnos_caja(empresa_id, puesto_caja) WHERE estado = 'ABIERTO'`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_turnos_idempotency ON caja_arqueo.turnos_caja(empresa_id, idempotency_key) WHERE idempotency_key IS NOT NULL`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_movimientos_idempotency ON caja_arqueo.movimientos_caja(empresa_id, idempotency_key) WHERE idempotency_key IS NOT NULL`,
+  ];
+
+  for (const sql of ddlStatements) {
+    try {
+      await db.run(sql);
+    } catch {
+      // Si app_caja_arqueo no tiene privilegios DDL, aplicar DB/supabase_c1_c2_e1.sql desde SQL Editor de Supabase
+      break;
+    }
+  }
 }
 
 function getDb() {

@@ -11,11 +11,12 @@ const state = {
   activeView: 'caja',
   soporteSubTab: 'empresas',
   empresasSoporteCache: [],
-  catalogos: { empleados: [], rubros: [], mediosPago: [], clientesFiado: [] },
+  catalogos: { empleados: [], rubros: [], mediosPago: [], clientesFiado: [], proveedores: [] },
   turnoActivo: null,
   turnosEnArqueo: [],
   offlineSimulated: false,
   outboxQueue: JSON.parse(localStorage.getItem('caja_outbox_queue') || '[]'),
+  pendingIdempotencyKeys: { apertura: null },
   wizard: {
     step: 1,
     cajero: null,
@@ -29,10 +30,27 @@ const state = {
     step: 1,
     empleado: null,
     tipo: 'SALIDA',
+    contraparteTipo: null,
+    contraparteId: null,
+    contraparteNombre: '',
     destinatario: '',
     monto: '',
+    idempotencyKey: null,
   },
 };
+
+async function withButtonLock(btn, asyncFn, loadingLabel = 'Procesando...') {
+  if (!btn || btn.disabled) return;
+  const originalText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = loadingLabel;
+  try {
+    return await asyncFn();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = originalText;
+  }
+}
 
 function isSoporte() {
   return state.usuario?.rol === 'SOPORTE';
@@ -678,9 +696,7 @@ function getAllowedCashiersForCurrentSession() {
   }
 
   const actorLevel = ROLE_LEVEL[actor.rol] || 1;
-  return state.catalogos.empleados.filter(
-    (e) => e.id !== actor.id && (ROLE_LEVEL[e.rol] || 1) <= actorLevel
-  );
+  return state.catalogos.empleados.filter((e) => (ROLE_LEVEL[e.rol] || 1) <= actorLevel);
 }
 
 function resetWizard() {
@@ -946,39 +962,42 @@ async function confirmarVentaFinal() {
     return;
   }
 
-  const lineasRubro = buildLineasRubroFromWizard();
-  const payload = {
-    id: uuidv7Client(),
-    turno_id: state.turnoActivo.id,
-    fondo_inicial: Number(state.turnoActivo.fondo_inicial || 0),
-    cajero_id: state.wizard.cajero?.id || state.usuario?.id,
-    cliente_fiado_id: state.wizard.clienteFiado?.id || null,
-    lineas_rubro: lineasRubro,
-    pagos: state.wizard.pagos,
-    fecha_venta: new Date().toISOString(),
-  };
+  const btn = document.getElementById('btn-confirmar-venta-final');
+  return withButtonLock(btn, async () => {
+    const lineasRubro = buildLineasRubroFromWizard();
+    const payload = {
+      id: uuidv7Client(),
+      turno_id: state.turnoActivo.id,
+      fondo_inicial: Number(state.turnoActivo.fondo_inicial || 0),
+      cajero_id: state.wizard.cajero?.id || state.usuario?.id,
+      cliente_fiado_id: state.wizard.clienteFiado?.id || null,
+      lineas_rubro: lineasRubro,
+      pagos: state.wizard.pagos,
+      fecha_venta: new Date().toISOString(),
+    };
 
-  if (!isOnline()) {
-    state.outboxQueue.push(payload);
-    localStorage.setItem('caja_outbox_queue', JSON.stringify(state.outboxQueue));
-    showToast('Venta guardada sin internet.');
-    resetWizard();
-    return;
-  }
-
-  try {
-    const venta = await apiFetch('/api/ventas', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    showToast(`✔ Ticket #${venta.numero_ticket} registrado ($${venta.monto_total})`);
-    resetWizard();
-    if ((state.usuario?.rol === 'DUENO' || state.usuario?.rol === 'SOPORTE') && state.activeView === 'dashboard') {
-      loadDashboardVivo();
+    if (!isOnline()) {
+      state.outboxQueue.push(payload);
+      localStorage.setItem('caja_outbox_queue', JSON.stringify(state.outboxQueue));
+      showToast('Venta guardada sin internet.');
+      resetWizard();
+      return;
     }
-  } catch (err) {
-    showToast(err.message, true);
-  }
+
+    try {
+      const venta = await apiFetch('/api/ventas', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      showToast(`✔ Ticket #${venta.numero_ticket} registrado ($${venta.monto_total})`);
+      resetWizard();
+      if ((state.usuario?.rol === 'DUENO' || state.usuario?.rol === 'SOPORTE') && state.activeView === 'dashboard') {
+        loadDashboardVivo();
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 }
 
 /* 4. ENTRADA / SALIDA DE EFECTIVO EN 4 PASOS SEPARADOS */
@@ -998,47 +1017,86 @@ function goToMovStep(stepNum) {
 }
 
 function renderMovStep3Destinatarios() {
+  const tipoGrid = document.getElementById('grid-mov-contraparte-tipo');
   const grid = document.getElementById('grid-mov-destinatarios');
-  const wrapCustom = document.getElementById('wrap-mov-custom-dest');
-  if (!grid) return;
-  grid.innerHTML = '';
+  const wrapProv = document.getElementById('wrap-mov-nuevo-proveedor');
+  const formProv = document.getElementById('form-nuevo-proveedor-inline');
+  if (!tipoGrid || !grid) return;
 
-  if (state.movWizard.tipo === 'ENTRADA') {
-    if (wrapCustom) wrapCustom.classList.add('hidden');
-    const supervisoresYDueno = state.catalogos.empleados.filter(
-      (e) => e.rol === 'SUPERVISOR' || e.rol === 'DUENO'
-    );
-    supervisoresYDueno.forEach((persona) => {
+  const tiposPermitidos =
+    state.movWizard.tipo === 'SALIDA'
+      ? [
+          { code: 'DUENO', label: 'Dueño' },
+          { code: 'PROVEEDOR', label: 'Proveedor' },
+        ]
+      : [
+          { code: 'DUENO', label: 'Dueño' },
+          { code: 'SUPERVISOR', label: 'Supervisor' },
+        ];
+
+  if (!tiposPermitidos.some((t) => t.code === state.movWizard.contraparteTipo)) {
+    state.movWizard.contraparteTipo = tiposPermitidos[0].code;
+    state.movWizard.contraparteId = null;
+    state.movWizard.contraparteNombre = '';
+  }
+
+  tipoGrid.innerHTML = '';
+  tiposPermitidos.forEach((t) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `touch-btn${state.movWizard.contraparteTipo === t.code ? ' selected' : ''}`;
+    btn.textContent = t.label;
+    btn.onclick = () => {
+      state.movWizard.contraparteTipo = t.code;
+      state.movWizard.contraparteId = null;
+      state.movWizard.contraparteNombre = '';
+      renderMovStep3Destinatarios();
+    };
+    tipoGrid.appendChild(btn);
+  });
+
+  grid.innerHTML = '';
+  const cpTipo = state.movWizard.contraparteTipo;
+  if (wrapProv) wrapProv.classList.toggle('hidden', cpTipo !== 'PROVEEDOR');
+  if (formProv && cpTipo !== 'PROVEEDOR') formProv.classList.add('hidden');
+
+  if (cpTipo === 'PROVEEDOR') {
+    const proveedores = state.catalogos.proveedores || [];
+    if (proveedores.length === 0) {
+      grid.innerHTML =
+        '<p class="muted-note">No hay proveedores cargados. Use "+ Nuevo Proveedor" para crear uno.</p>';
+      if (formProv) formProv.classList.remove('hidden');
+      return;
+    }
+    proveedores.forEach((prov) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      const label = persona.nombre.split('(')[0].trim();
-      btn.className = `touch-btn${state.movWizard.destinatario === label ? ' selected' : ''}`;
-      btn.textContent = `${label} (${persona.rol === 'DUENO' ? 'Dueño' : 'Supervisor'})`;
+      btn.className = `touch-btn${state.movWizard.contraparteId === prov.id ? ' selected' : ''}`;
+      btn.textContent = prov.nombre;
       btn.onclick = () => {
-        state.movWizard.destinatario = label;
+        state.movWizard.contraparteId = prov.id;
+        state.movWizard.contraparteNombre = prov.nombre;
+        state.movWizard.destinatario = prov.nombre;
         goToMovStep(4);
       };
       grid.appendChild(btn);
     });
   } else {
-    if (wrapCustom) wrapCustom.classList.remove('hidden');
-    const opcionesSalida = [
-      'Dueño',
-      'Proveedor Panadería',
-      'Proveedor Bebidas',
-      'Proveedor Lácteos',
-      'Proveedor Fiambrería',
-      'Otro Proveedor',
-    ];
-    opcionesSalida.forEach((dest) => {
+    const personas = state.catalogos.empleados.filter((e) => e.rol === cpTipo);
+    if (personas.length === 0) {
+      grid.innerHTML = `<p class="muted-note">No hay usuarios activos con rol ${cpTipo === 'DUENO' ? 'Dueño' : 'Supervisor'}.</p>`;
+      return;
+    }
+    personas.forEach((persona) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `touch-btn${state.movWizard.destinatario === dest ? ' selected' : ''}`;
-      btn.textContent = dest;
+      const label = persona.nombre.split('(')[0].trim();
+      btn.className = `touch-btn${state.movWizard.contraparteId === persona.id ? ' selected' : ''}`;
+      btn.textContent = `${label} (${cpTipo === 'DUENO' ? 'Dueño' : 'Supervisor'})`;
       btn.onclick = () => {
-        state.movWizard.destinatario = dest;
-        const customInput = document.getElementById('input-mov-custom-dest');
-        if (customInput) customInput.value = dest;
+        state.movWizard.contraparteId = persona.id;
+        state.movWizard.contraparteNombre = label;
+        state.movWizard.destinatario = label;
         goToMovStep(4);
       };
       grid.appendChild(btn);
@@ -1052,13 +1110,17 @@ function resetMovWizard() {
     step: 1,
     empleado: permitidos[0] || state.usuario || null,
     tipo: 'SALIDA',
+    contraparteTipo: null,
+    contraparteId: null,
+    contraparteNombre: '',
     destinatario: '',
     monto: '',
+    idempotencyKey: uuidv7Client(),
   };
-  const customInput = document.getElementById('input-mov-custom-dest');
-  if (customInput) customInput.value = '';
   const montoInput = document.getElementById('input-mov-monto');
   if (montoInput) montoInput.value = '';
+  const formProv = document.getElementById('form-nuevo-proveedor-inline');
+  if (formProv) formProv.classList.add('hidden');
   document.querySelectorAll('#grid-mov-tipo .touch-btn').forEach((b) => b.classList.remove('selected'));
   document.querySelectorAll('#grid-mov-destinatarios .touch-btn').forEach((b) => b.classList.remove('selected'));
   renderMovStep1();
@@ -1099,8 +1161,8 @@ function renderMovStep4Summary() {
       <strong>${tipoLabel} ✎</strong>
     </div>
     <div class="summary-row" onclick="goToMovStep(3)">
-      <span>Retira / Entrega:</span>
-      <strong>${state.movWizard.destinatario} ✎</strong>
+      <span>Contraparte:</span>
+      <strong>${state.movWizard.contraparteNombre || '-'} (${state.movWizard.contraparteTipo || '-'}) ✎</strong>
     </div>
   `;
 }
@@ -1112,37 +1174,56 @@ async function confirmarMovimientoEfectivo() {
     return;
   }
 
+  if (!state.movWizard.contraparteTipo || !state.movWizard.contraparteId) {
+    showToast('Seleccione una contraparte obligatoria.', true);
+    goToMovStep(3);
+    return;
+  }
+
   const monto = parseFloat(document.getElementById('input-mov-monto').value);
   if (isNaN(monto) || monto <= 0) {
     return showToast('Ingrese un monto válido mayor a $0.', true);
   }
 
-  const dest = state.movWizard.destinatario || 'General';
-  const categoria = dest.toLowerCase().includes('dueño')
-    ? 'RETIRO_SEGURIDAD'
-    : dest.toLowerCase().includes('proveedor')
-      ? 'PROVEEDOR'
-      : 'OTRO';
+  const cpTipo = state.movWizard.contraparteTipo;
+  const cpNombre = state.movWizard.contraparteNombre || 'General';
+  const categoria =
+    cpTipo === 'DUENO'
+      ? 'RETIRO_SEGURIDAD'
+      : cpTipo === 'PROVEEDOR'
+        ? 'PROVEEDOR'
+        : 'AJUSTE_CAMBIO';
 
-  try {
-    await apiFetch('/api/turnos/movimientos', {
-      method: 'POST',
-      body: JSON.stringify({
-        turno_id: state.turnoActivo.id,
-        fondo_inicial: Number(state.turnoActivo.fondo_inicial || 0),
-        usuario_id: state.movWizard.empleado?.id || state.usuario?.id,
-        tipo: state.movWizard.tipo,
-        categoria,
-        monto: Math.round(monto * 100) / 100,
-        motivo: `${dest} (Registrado por ${state.movWizard.empleado?.nombre.split('(')[0].trim() || 'Cajero'})`,
-      }),
-    });
-    showToast(`✔ ${state.movWizard.tipo === 'SALIDA' ? 'Salida' : 'Entrada'} registrada ($${monto})`);
-    resetMovWizard();
-    await refreshAll();
-  } catch (err) {
-    showToast(err.message, true);
+  if (!state.movWizard.idempotencyKey) {
+    state.movWizard.idempotencyKey = uuidv7Client();
   }
+
+  const btn = document.getElementById('btn-confirmar-movimiento');
+  return withButtonLock(btn, async () => {
+    try {
+      await apiFetch('/api/turnos/movimientos', {
+        method: 'POST',
+        body: JSON.stringify({
+          turno_id: state.turnoActivo.id,
+          fondo_inicial: Number(state.turnoActivo.fondo_inicial || 0),
+          usuario_id: state.movWizard.empleado?.id || state.usuario?.id,
+          tipo: state.movWizard.tipo,
+          categoria,
+          contraparte_tipo: cpTipo,
+          contraparte_id: state.movWizard.contraparteId,
+          contraparte_nombre: cpNombre,
+          monto: Math.round(monto * 100) / 100,
+          motivo: `${cpNombre} (${cpTipo})`,
+          idempotency_key: state.movWizard.idempotencyKey,
+        }),
+      });
+      showToast(`✔ ${state.movWizard.tipo === 'SALIDA' ? 'Salida' : 'Entrada'} registrada ($${monto})`);
+      resetMovWizard();
+      await refreshAll();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 }
 
 /* 5. SINCRONIZACIÓN AUTOMÁTICA DE COLA OFFLINE */
@@ -1401,6 +1482,33 @@ async function loadVistaAuditoria() {
         </div>`
       )
       .join('');
+
+    const movsRes = await apiFetch('/api/turnos/movimientos?limit=50');
+    const tbodyMovs = document.getElementById('tbody-historial-movimientos');
+    if (tbodyMovs) {
+      const movs = movsRes.movimientos || [];
+      tbodyMovs.innerHTML = movs.length
+        ? movs
+            .map((m) => {
+              const fechaStr = m.creado_en
+                ? `${m.creado_en.slice(0, 10)} ${m.creado_en.slice(11, 19)}`
+                : '-';
+              const tipoLabel = m.tipo === 'ENTRADA' ? 'Entrada' : 'Salida';
+              const cpText =
+                m.contraparte_tipo && m.contraparte_nombre && m.contraparte_nombre !== 'Sin dato'
+                  ? `${m.contraparte_nombre} (${m.contraparte_tipo === 'DUENO' ? 'Dueño' : m.contraparte_tipo === 'PROVEEDOR' ? 'Proveedor' : 'Supervisor'})`
+                  : 'Sin dato';
+              return `<tr>
+                <td>${fechaStr}</td>
+                <td><strong>${tipoLabel}</strong></td>
+                <td>$${Number(m.monto || 0).toLocaleString('es-AR')}</td>
+                <td>${cpText}</td>
+                <td>${m.usuario_nombre || 'Sin dato'}</td>
+              </tr>`;
+            })
+            .join('')
+        : '<tr><td colspan="5" class="muted-note">Sin movimientos registrados.</td></tr>';
+    }
 
     const ventasRes = await apiFetch('/api/ventas?limit=20');
     document.getElementById('tbody-ultimas-ventas').innerHTML = ventasRes.ventas
@@ -1693,52 +1801,98 @@ window.addEventListener('DOMContentLoaded', async () => {
     };
   });
 
-  document.getElementById('btn-mov-step3-next').onclick = () => {
-    const custom = document.getElementById('input-mov-custom-dest').value.trim();
-    if (!custom && !state.movWizard.destinatario) {
-      return showToast('Seleccione o escriba quién retira o entrega el dinero.', true);
-    }
-    if (custom) state.movWizard.destinatario = custom;
-    goToMovStep(4);
-  };
+  const btnToggleProv = document.getElementById('btn-toggle-nuevo-proveedor');
+  if (btnToggleProv) {
+    btnToggleProv.onclick = () => {
+      const formProv = document.getElementById('form-nuevo-proveedor-inline');
+      if (formProv) formProv.classList.toggle('hidden');
+    };
+  }
+
+  const btnGuardarProv = document.getElementById('btn-guardar-nuevo-proveedor');
+  if (btnGuardarProv) {
+    btnGuardarProv.onclick = async () => {
+      const nombreInput = document.getElementById('input-nuevo-prov-nombre');
+      const telInput = document.getElementById('input-nuevo-prov-tel');
+      const nombre = nombreInput ? nombreInput.value.trim() : '';
+      if (!nombre) return showToast('Ingrese el nombre del proveedor.', true);
+      await withButtonLock(btnGuardarProv, async () => {
+        try {
+          const prov = await apiFetch('/api/catalogos/proveedores', {
+            method: 'POST',
+            body: JSON.stringify({ nombre, telefono: telInput ? telInput.value.trim() : '' }),
+          });
+          if (!state.catalogos.proveedores) state.catalogos.proveedores = [];
+          if (!state.catalogos.proveedores.some((p) => p.id === prov.id)) {
+            state.catalogos.proveedores.push(prov);
+          }
+          if (nombreInput) nombreInput.value = '';
+          if (telInput) telInput.value = '';
+          const formProv = document.getElementById('form-nuevo-proveedor-inline');
+          if (formProv) formProv.classList.add('hidden');
+          state.movWizard.contraparteTipo = 'PROVEEDOR';
+          state.movWizard.contraparteId = prov.id;
+          state.movWizard.contraparteNombre = prov.nombre;
+          state.movWizard.destinatario = prov.nombre;
+          showToast(`✔ Proveedor "${prov.nombre}" guardado.`);
+          renderMovStep3Destinatarios();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    };
+  }
+
+  const btnRefrescarHist = document.getElementById('btn-refrescar-historial');
+  if (btnRefrescarHist) {
+    btnRefrescarHist.onclick = () => loadVistaAuditoria();
+  }
 
   document.getElementById('btn-confirmar-movimiento').onclick = confirmarMovimientoEfectivo;
 
-  // Botón único "Iniciar turno" ↔ "Cerrar turno"
+  // Botón único "Iniciar turno" ↔ "Cerrar turno" (E1: bloqueo inmediato + idempotencia)
   document.getElementById('btn-accion-turno').onclick = async () => {
-    try {
-      if (!state.turnoActivo) {
-        await apiFetch('/api/turnos/abrir', {
-          method: 'POST',
-          body: JSON.stringify({
-            puesto_caja: 'CAJA-01',
-            fondo_inicial: Number(document.getElementById('input-fondo-inicial').value || 0),
-            abierto_en_dispositivo: new Date().toISOString(),
-          }),
-        });
-        showToast('✔ Turno iniciado.');
-        await refreshAll();
-      } else {
-        try {
-          await apiFetch('/api/turnos/iniciar-cierre', {
-            method: 'POST',
-            body: JSON.stringify({ turno_id: state.turnoActivo.id }),
-          });
-          await refreshAll();
-        } catch (err) {
-          if (String(err.message).includes('404') || String(err.message).includes('Ruta no encontrada')) {
-            state.turnosEnArqueo = [state.turnoActivo];
-            state.turnoActivo = null;
-            renderEstadoCajaView();
-          } else {
-            throw err;
+    const btn = document.getElementById('btn-accion-turno');
+    await withButtonLock(btn, async () => {
+      try {
+        if (!state.turnoActivo) {
+          if (!state.pendingIdempotencyKeys.apertura) {
+            state.pendingIdempotencyKeys.apertura = uuidv7Client();
           }
+          await apiFetch('/api/turnos/abrir', {
+            method: 'POST',
+            body: JSON.stringify({
+              puesto_caja: 'CAJA-01',
+              fondo_inicial: Number(document.getElementById('input-fondo-inicial').value || 0),
+              abierto_en_dispositivo: new Date().toISOString(),
+              idempotency_key: state.pendingIdempotencyKeys.apertura,
+            }),
+          });
+          state.pendingIdempotencyKeys.apertura = null;
+          showToast('✔ Turno iniciado.');
+          await refreshAll();
+        } else {
+          try {
+            await apiFetch('/api/turnos/iniciar-cierre', {
+              method: 'POST',
+              body: JSON.stringify({ turno_id: state.turnoActivo.id }),
+            });
+            await refreshAll();
+          } catch (err) {
+            if (String(err.message).includes('404') || String(err.message).includes('Ruta no encontrada')) {
+              state.turnosEnArqueo = [state.turnoActivo];
+              state.turnoActivo = null;
+              renderEstadoCajaView();
+            } else {
+              throw err;
+            }
+          }
+          showToast('Turno finalizado. Complete el cierre de caja.');
         }
-        showToast('Turno finalizado. Complete el cierre de caja.');
+      } catch (err) {
+        showToast(err.message, true);
       }
-    } catch (err) {
-      showToast(err.message, true);
-    }
+    });
   };
 
   // Confirmar Cierre de Caja (C1, C2 y C3)
@@ -1746,6 +1900,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     efectivo: 'arq-efectivo',
     debito: 'arq-debito',
     credito: 'arq-credito',
+    qr: 'arq-qr',
     cuenta_corriente: 'arq-fiado',
   };
 
@@ -1777,67 +1932,74 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (panelDisc) panelDisc.classList.toggle('hidden', !showDiscrepancia);
   }
 
-  async function ejecutarCierreArqueo({ forzarCierre = false } = {}) {
+  async function ejecutarCierreArqueo({ forzarCierre = false, triggerBtn = null } = {}) {
     const turnoParaArqueo = (state.turnosEnArqueo && state.turnosEnArqueo[0]) || state.turnoActivo;
     if (!turnoParaArqueo) return showToast('No hay un cierre de turno pendiente.', true);
 
-    try {
-      const res = await apiFetch('/api/turnos/cerrar-arqueo', {
-        method: 'POST',
-        body: JSON.stringify({
-          turno_id: turnoParaArqueo.id,
-          fondo_inicial: Number(turnoParaArqueo.fondo_inicial || 0),
-          declarado_efectivo: Number(document.getElementById('arq-efectivo').value || 0),
-          declarado_debito: Number(document.getElementById('arq-debito').value || 0),
-          declarado_credito: Number(document.getElementById('arq-credito').value || 0),
-          declarado_cuenta_corriente: Number(document.getElementById('arq-fiado').value || 0),
-          validar_discrepancia: true,
-          forzar_cierre: Boolean(forzarCierre),
-        }),
-      });
+    const btn = triggerBtn || document.getElementById('btn-confirmar-cierre-caja');
+    return withButtonLock(btn, async () => {
+      try {
+        const res = await apiFetch('/api/turnos/cerrar-arqueo', {
+          method: 'POST',
+          body: JSON.stringify({
+            turno_id: turnoParaArqueo.id,
+            fondo_inicial: Number(turnoParaArqueo.fondo_inicial || 0),
+            declarado_efectivo: Number(document.getElementById('arq-efectivo').value || 0),
+            declarado_debito: Number(document.getElementById('arq-debito').value || 0),
+            declarado_credito: Number(document.getElementById('arq-credito').value || 0),
+            declarado_qr: Number(document.getElementById('arq-qr')?.value || 0),
+            declarado_cuenta_corriente: Number(document.getElementById('arq-fiado').value || 0),
+            validar_discrepancia: true,
+            forzar_cierre: Boolean(forzarCierre),
+          }),
+        });
 
-      // C1: Si existe discrepancia y aún no se confirmó con "Cargar c/Error"
-      if (res.requiere_confirmacion_discrepancia) {
-        highlightDiscrepanciaFields(res.campos_con_discrepancia || []);
-        setArqueoInputsReadOnly(true);
-        toggleDiscrepanciaActionPanel(true);
-        showToast('Discrepancia', true);
-        return;
+        // C1: Si existe discrepancia y aún no se confirmó con "Cargar c/Error"
+        if (res.requiere_confirmacion_discrepancia) {
+          highlightDiscrepanciaFields(res.campos_con_discrepancia || []);
+          setArqueoInputsReadOnly(true);
+          toggleDiscrepanciaActionPanel(true);
+          showToast('Discrepancia', true);
+          return;
+        }
+
+        // C3: Mostrar únicamente el estado final: "Cerrada balanceada" o "Cerrada con discrepancia"
+        const estadoFinal =
+          res.estado_final_cierre ||
+          (res.estado_cuadre && res.estado_cuadre !== 'EXACTO'
+            ? 'Cerrada con discrepancia'
+            : 'Cerrada balanceada');
+
+        const box = document.getElementById('resultado-arqueo-box');
+        if (box) {
+          box.classList.remove('hidden');
+          box.innerHTML = `<strong>${estadoFinal}</strong>`;
+        }
+
+        clearDiscrepanciaHighlights();
+        setArqueoInputsReadOnly(false);
+        toggleDiscrepanciaActionPanel(false);
+        document.getElementById('form-arqueo-ciego').reset();
+        showToast(estadoFinal);
+        await refreshAll();
+      } catch (err) {
+        showToast(err.message, true);
       }
-
-      // C3: Mostrar únicamente el estado final: "Cerrada balanceada" o "Cerrada con discrepancia"
-      const estadoFinal =
-        res.estado_final_cierre ||
-        (res.estado_cuadre && res.estado_cuadre !== 'EXACTO'
-          ? 'Cerrada con discrepancia'
-          : 'Cerrada balanceada');
-
-      const box = document.getElementById('resultado-arqueo-box');
-      if (box) {
-        box.classList.remove('hidden');
-        box.innerHTML = `<strong>${estadoFinal}</strong>`;
-      }
-
-      clearDiscrepanciaHighlights();
-      setArqueoInputsReadOnly(false);
-      toggleDiscrepanciaActionPanel(false);
-      document.getElementById('form-arqueo-ciego').reset();
-      showToast(estadoFinal);
-      await refreshAll();
-    } catch (err) {
-      showToast(err.message, true);
-    }
+    });
   }
 
   document.getElementById('form-arqueo-ciego').onsubmit = async (e) => {
     e.preventDefault();
-    await ejecutarCierreArqueo({ forzarCierre: false });
+    await ejecutarCierreArqueo({
+      forzarCierre: false,
+      triggerBtn: document.getElementById('btn-confirmar-cierre-caja'),
+    });
   };
 
   const btnCargarConError = document.getElementById('btn-cargar-con-error');
   if (btnCargarConError) {
     btnCargarConError.onclick = async () => {
-      await ejecutarCierreArqueo({ forzarCierre: true });
+      await ejecutarCierreArqueo({ forzarCierre: true, triggerBtn: btnCargarConError });
     };
   }
 

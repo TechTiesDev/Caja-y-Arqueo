@@ -96,10 +96,15 @@ function createStrictPgMockPool() {
             inTx = false;
             return { rows: [], rowCount: 0 };
           }
-          if (trimmed.startsWith('SET LOCAL search_path TO caja_arqueo, core, public')) {
-            assert.ok(inTx, 'SET LOCAL search_path debe ejecutarse dentro de una transacción');
+          if (
+            trimmed.startsWith('SET LOCAL search_path TO caja_arqueo, core, public') ||
+            trimmed.includes("set_config('search_path'")
+          ) {
+            assert.ok(inTx, 'SET LOCAL search_path / set_config(search_path) debe ejecutarse dentro de una transacción');
             stats.searchPathCount += 1;
-            return { rows: [], rowCount: 0 };
+            if (!trimmed.includes("set_config('app.current_proyecto'")) {
+              return { rows: [], rowCount: 0 };
+            }
           }
           if (trimmed.includes("set_config('app.current_proyecto'")) {
             assert.ok(inTx, 'set_config RLS debe ejecutarse dentro de una transacción');

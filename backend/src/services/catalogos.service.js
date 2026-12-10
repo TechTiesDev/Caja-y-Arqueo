@@ -9,47 +9,59 @@ const { registrarAuditoria } = require('./audit.service');
 async function obtenerSnapshotCatalogos(db = getDb(), empresaId = undefined) {
   const effectiveEmpresaId = empresaId || getDefaultEmpresaId(db);
 
-  const empleados = await db.all(
-    `SELECT id, empresa_id, nombre, username, email, rol, activo
-     FROM usuarios
-     WHERE empresa_id = ? AND activo = TRUE AND rol IN ('CAJERO', 'SUPERVISOR', 'DUENO')
-     ORDER BY CASE rol WHEN 'CAJERO' THEN 1 WHEN 'SUPERVISOR' THEN 2 ELSE 3 END, nombre ASC`,
-    [effectiveEmpresaId]
-  );
+  // E1: Agrupar las lecturas en una sola transacción para reutilizar conexión/contexto RLS en PostgreSQL
+  return db.transaction(async (tx) => {
+    const empleados = await tx.all(
+      `SELECT id, empresa_id, nombre, username, email, rol, activo
+       FROM usuarios
+       WHERE empresa_id = ? AND activo = TRUE AND rol IN ('CAJERO', 'SUPERVISOR', 'DUENO')
+       ORDER BY CASE rol WHEN 'CAJERO' THEN 1 WHEN 'SUPERVISOR' THEN 2 ELSE 3 END, nombre ASC`,
+      [effectiveEmpresaId]
+    );
 
-  const rubros = await db.all(
-    `SELECT id, empresa_id, nombre, color_hex, icono, orden, activo
-     FROM rubros
-     WHERE empresa_id = ? AND activo = TRUE
-     ORDER BY orden ASC, nombre ASC`,
-    [effectiveEmpresaId]
-  );
+    const rubros = await tx.all(
+      `SELECT id, empresa_id, nombre, color_hex, icono, orden, activo
+       FROM rubros
+       WHERE empresa_id = ? AND activo = TRUE
+       ORDER BY orden ASC, nombre ASC`,
+      [effectiveEmpresaId]
+    );
 
-  const mediosPago = await db.all(
-    `SELECT id, empresa_id, codigo, nombre, requiere_vuelto, requiere_cliente, es_efectivo_fisico, orden, activo
-     FROM medios_pago
-     WHERE empresa_id = ? AND activo = TRUE
-     ORDER BY orden ASC`,
-    [effectiveEmpresaId]
-  );
+    const mediosPago = await tx.all(
+      `SELECT id, empresa_id, codigo, nombre, requiere_vuelto, requiere_cliente, es_efectivo_fisico, orden, activo
+       FROM medios_pago
+       WHERE empresa_id = ? AND activo = TRUE
+       ORDER BY orden ASC`,
+      [effectiveEmpresaId]
+    );
 
-  const clientesFiado = await db.all(
-    `SELECT id, empresa_id, nombre, documento_telefono, limite_credito, saldo_deudor,
-            (limite_credito - saldo_deudor) AS disponible, activo
-     FROM clientes_fiado
-     WHERE empresa_id = ? AND activo = TRUE
-     ORDER BY nombre ASC`,
-    [effectiveEmpresaId]
-  );
+    const clientesFiado = await tx.all(
+      `SELECT id, empresa_id, nombre, documento_telefono, limite_credito, saldo_deudor,
+              (limite_credito - saldo_deudor) AS disponible, activo
+       FROM clientes_fiado
+       WHERE empresa_id = ? AND activo = TRUE
+       ORDER BY nombre ASC`,
+      [effectiveEmpresaId]
+    );
 
-  return {
-    version: new Date().toISOString(),
-    empresa_id: effectiveEmpresaId,
-    empleados,
-    rubros,
-    mediosPago,
-    clientesFiado,
-  };
+    const proveedores = await tx.all(
+      `SELECT id, empresa_id, nombre, telefono, activo, creado_en
+       FROM proveedores
+       WHERE empresa_id = ? AND activo = TRUE
+       ORDER BY nombre ASC`,
+      [effectiveEmpresaId]
+    );
+
+    return {
+      version: new Date().toISOString(),
+      empresa_id: effectiveEmpresaId,
+      empleados,
+      rubros,
+      mediosPago,
+      clientesFiado,
+      proveedores,
+    };
+  });
 }
 
 async function crearRubro(
@@ -210,6 +222,62 @@ async function crearClienteFiado(
   return db.get('SELECT * FROM clientes_fiado WHERE id = ? AND empresa_id = ?', [id, empresaId]);
 }
 
+async function listarProveedores(db = getDb(), empresaId = undefined) {
+  const effectiveEmpresaId = empresaId || getDefaultEmpresaId(db);
+  return db.all(
+    `SELECT id, empresa_id, nombre, telefono, activo, creado_en
+     FROM proveedores
+     WHERE empresa_id = ? AND activo = TRUE
+     ORDER BY nombre ASC`,
+    [effectiveEmpresaId]
+  );
+}
+
+async function crearProveedor(db = getDb(), { nombre, telefono = '' }, actor) {
+  if (!nombre || !String(nombre).trim()) {
+    throw new Error('El nombre del proveedor es obligatorio.');
+  }
+  const empresaId = (actor && actor.empresa_id) || getDefaultEmpresaId(db);
+  const nombreLimpio = String(nombre).trim();
+
+  const existente = await db.get(
+    'SELECT id, empresa_id, nombre, telefono, activo FROM proveedores WHERE empresa_id = ? AND LOWER(nombre) = LOWER(?)',
+    [empresaId, nombreLimpio]
+  );
+  if (existente) {
+    if (!existente.activo) {
+      await db.run('UPDATE proveedores SET activo = TRUE, telefono = ? WHERE id = ?', [
+        telefono || existente.telefono || '',
+        existente.id,
+      ]);
+      return db.get('SELECT * FROM proveedores WHERE id = ?', [existente.id]);
+    }
+    return existente;
+  }
+
+  const id = uuidv7();
+  await db.run(
+    `INSERT INTO proveedores (id, empresa_id, nombre, telefono, activo)
+     VALUES (?, ?, ?, ?, TRUE)`,
+    [id, empresaId, nombreLimpio, telefono ? String(telefono).trim() : null]
+  );
+
+  if (actor) {
+    await registrarAuditoria({
+      db,
+      empresaId,
+      usuarioId: actor.id,
+      rolUsuario: actor.rol,
+      accion: 'MODIFICACION_CATALOGO',
+      entidadAfectada: 'proveedores',
+      entidadId: id,
+      detalle: { operacion: 'CREAR_PROVEEDOR', nombre: nombreLimpio },
+    });
+  }
+
+  return db.get('SELECT * FROM proveedores WHERE id = ? AND empresa_id = ?', [id, empresaId]);
+}
+
 module.exports = {
   obtenerSnapshotCatalogos,
   crearRubro,
@@ -217,4 +285,6 @@ module.exports = {
   eliminarRubro,
   crearEmpleado,
   crearClienteFiado,
+  listarProveedores,
+  crearProveedor,
 };

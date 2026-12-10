@@ -104,7 +104,9 @@ async function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
     empresa_id: empresaId,
   });
 
-  const kpisRow = await db.get(
+  // E1: Una sola transacción agrupa todas las lecturas del dashboard en 1 conexión/contexto PostgreSQL
+  return db.transaction(async () => {
+    const kpisRow = await db.get(
     `SELECT
        COUNT(v.id) AS cantidad_tickets,
        COALESCE(SUM(v.monto_total), 0) AS recaudacion_total,
@@ -354,6 +356,7 @@ async function obtenerDashboardEnVivo(db = getDb(), filtros = {}) {
     ventas_por_anio: ventasPorAnio,
     historial_arqueos: historialArqueos,
   };
+  });
 }
 
 async function exportarReporte(db = getDb(), filtros = {}, formato = 'excel') {

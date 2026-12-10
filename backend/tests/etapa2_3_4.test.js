@@ -163,7 +163,7 @@ describe('Etapas 2, 3, 4 y 5: Ventas por Rubro, Offline Sync, Arqueo Ciego, Role
   });
 
   it('RF-02: Cajero puede registrar tanto Entradas como Salidas de Efectivo (saldo neto -$3.500)', async () => {
-    // Cajero registra ENTRADA de $1.500 -> 201 Created
+    // Cajero registra ENTRADA de $1.500 con contraparte Dueño -> 201 Created
     const resEntradaCajero = await apiRequest('/api/turnos/movimientos', {
       method: 'POST',
       headers: { Authorization: `Bearer ${tokenCajero}` },
@@ -171,13 +171,23 @@ describe('Etapas 2, 3, 4 y 5: Ventas por Rubro, Offline Sync, Arqueo Ciego, Role
         turno_id: turnoActivoId,
         tipo: 'ENTRADA',
         categoria: 'AJUSTE_CAMBIO',
+        contraparte_tipo: 'DUENO',
+        contraparte_id: 'usr-dueno-01',
         monto: 1500,
         motivo: 'Ingreso de cambio autorizado por Dueño',
       },
     });
     assert.equal(resEntradaCajero.status, 201);
 
-    // Cajero registra SALIDA de $5.000 -> 201 Created (neto: +1500 - 5000 = -3500)
+    // Crear proveedor y registrar SALIDA de $5.000 -> 201 Created (neto: +1500 - 5000 = -3500)
+    const resProv = await apiRequest('/api/catalogos/proveedores', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenCajero}` },
+      body: { nombre: 'Proveedor Panadería' },
+    });
+    assert.equal(resProv.status, 201);
+    const prov = await resProv.json();
+
     const res = await apiRequest('/api/turnos/movimientos', {
       method: 'POST',
       headers: { Authorization: `Bearer ${tokenCajero}` },
@@ -185,6 +195,8 @@ describe('Etapas 2, 3, 4 y 5: Ventas por Rubro, Offline Sync, Arqueo Ciego, Role
         turno_id: turnoActivoId,
         tipo: 'SALIDA',
         categoria: 'PROVEEDOR',
+        contraparte_tipo: 'PROVEEDOR',
+        contraparte_id: prov.id,
         monto: 5000,
         motivo: 'Pago proveedor panadería',
       },
@@ -206,18 +218,6 @@ describe('Etapas 2, 3, 4 y 5: Ventas por Rubro, Offline Sync, Arqueo Ciego, Role
       headers: { Authorization: `Bearer ${tokenSupervisor}` },
     });
     assert.equal(resDashSup.status, 403);
-    // Supervisor intenta cobrar a su propio nombre -> bloqueado (debe cobrar en nombre de otro personal <= su rol)
-    const resCobroPropioSup = await apiRequest('/api/ventas', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${tokenSupervisor}` },
-      body: {
-        turno_id: turnoActivoId,
-        lineas_rubro: [{ rubro_id: 'rub-almacen', cantidad: 1, subtotal: 1000 }],
-        pagos: [{ codigo_medio: 'EFECTIVO', monto: 1000 }],
-      },
-    });
-    assert.equal(resCobroPropioSup.status, 400);
-
     // Supervisor intenta cobrar en nombre del Dueño (rol superior) -> bloqueado
     const resCobroDuenoPorSup = await apiRequest('/api/ventas', {
       method: 'POST',

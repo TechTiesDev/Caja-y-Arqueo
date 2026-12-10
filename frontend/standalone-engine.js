@@ -96,7 +96,7 @@
         { id: 'mp-efectivo', empresa_id: 'emp-default-01', codigo: 'EFECTIVO', nombre: 'Efectivo', orden: 1, activo: 1 },
         { id: 'mp-debito', empresa_id: 'emp-default-01', codigo: 'DEBITO', nombre: 'Tarjeta de Débito', orden: 2, activo: 1 },
         { id: 'mp-credito', empresa_id: 'emp-default-01', codigo: 'CREDITO', nombre: 'Tarjeta de Crédito', orden: 3, activo: 1 },
-        { id: 'mp-qr', empresa_id: 'emp-default-01', codigo: 'QR_TRANSFERENCIA', nombre: 'Transferencia / QR (MP)', orden: 4, activo: 1 },
+        { id: 'mp-qr', empresa_id: 'emp-default-01', codigo: 'QR_TRANSFERENCIA', nombre: 'QR', orden: 4, activo: 1 },
         { id: 'mp-fiado', empresa_id: 'emp-default-01', codigo: 'CUENTA_CORRIENTE', nombre: 'Cuenta Corriente (Fiado)', orden: 5, activo: 1 },
       ],
       clientesFiado: [
@@ -105,6 +105,7 @@
       ],
       turnos: [],
       movimientos: [],
+      proveedores: [],
       ventas: [],
       auditoria: [],
     };
@@ -274,11 +275,35 @@
         empresa_id: empresaId,
         empleados: db.usuarios.filter((u) => u.empresa_id === empresaId && u.activo && u.rol !== 'SOPORTE'),
         rubros: db.rubros.filter((r) => r.empresa_id === empresaId && r.activo),
-        mediosPago: db.mediosPago.filter((m) => m.empresa_id === empresaId && m.activo),
+        mediosPago: db.mediosPago
+          .filter((m) => m.empresa_id === empresaId && m.activo)
+          .map((m) => (m.codigo === 'QR_TRANSFERENCIA' ? { ...m, nombre: 'QR' } : m)),
         clientesFiado: db.clientesFiado
           .filter((c) => c.empresa_id === empresaId && c.activo)
           .map((c) => ({ ...c, disponible: c.limite_credito - c.saldo_deudor })),
+        proveedores: (db.proveedores || []).filter((p) => p.empresa_id === empresaId && p.activo),
       };
+    }
+
+    if (method === 'GET' && pathname === '/api/catalogos/proveedores') {
+      return {
+        proveedores: (db.proveedores || []).filter((p) => p.empresa_id === empresaId && p.activo),
+      };
+    }
+
+    if (method === 'POST' && pathname === '/api/catalogos/proveedores') {
+      if (!db.proveedores) db.proveedores = [];
+      const nuevo = {
+        id: uid('prov'),
+        empresa_id: empresaId,
+        nombre: String(body.nombre || '').trim(),
+        telefono: body.telefono || '',
+        activo: 1,
+        creado_en: new Date().toISOString(),
+      };
+      db.proveedores.push(nuevo);
+      saveDb(db);
+      return nuevo;
     }
 
     if (method === 'POST' && pathname === '/api/catalogos/rubros') {
@@ -369,14 +394,43 @@
       return t;
     }
 
+    if (method === 'GET' && pathname === '/api/turnos/movimientos') {
+      const movs = (db.movimientos || [])
+        .filter((m) => m.empresa_id === empresaId)
+        .slice(-50)
+        .reverse()
+        .map((m) => {
+          const usr = db.usuarios.find((u) => u.id === m.usuario_id);
+          return {
+            ...m,
+            usuario_nombre: usr ? usr.nombre.split('(')[0].trim() : 'Sin dato',
+            contraparte_tipo: m.contraparte_tipo || null,
+            contraparte_nombre: m.contraparte_nombre || 'Sin dato',
+          };
+        });
+      return { movimientos: movs };
+    }
+
     if (method === 'POST' && pathname === '/api/turnos/movimientos') {
+      if (body.idempotency_key) {
+        const dup = (db.movimientos || []).find(
+          (x) => x.empresa_id === empresaId && x.idempotency_key === body.idempotency_key
+        );
+        if (dup) return dup;
+      }
       const m = {
         id: uid('mov'),
         empresa_id: empresaId,
         turno_id: body.turno_id,
+        usuario_id: body.usuario_id || sessionUser?.id,
         tipo: body.tipo,
+        categoria: body.categoria || 'OTRO',
+        contraparte_tipo: body.contraparte_tipo || null,
+        contraparte_id: body.contraparte_id || null,
+        contraparte_nombre: body.contraparte_nombre || null,
         monto: Number(body.monto),
         motivo: body.motivo,
+        idempotency_key: body.idempotency_key || null,
         creado_en: new Date().toISOString(),
       };
       db.movimientos.push(m);
@@ -418,12 +472,23 @@
       const decEfectivo = Number(body.declarado_efectivo || 0);
       const decDebito = Number(body.declarado_debito || 0);
       const decCredito = Number(body.declarado_credito || 0);
+      const decQr =
+        body.declarado_qr !== undefined && body.declarado_qr !== null
+          ? Number(body.declarado_qr || 0)
+          : espPorMedio.QR_TRANSFERENCIA;
       const decFiado = Number(body.declarado_cuenta_corriente || 0);
 
       const camposConDiscrepancia = [];
       if (Math.abs(decEfectivo - espEfectivo) > 0.009) camposConDiscrepancia.push('efectivo');
       if (Math.abs(decDebito - espPorMedio.DEBITO) > 0.009) camposConDiscrepancia.push('debito');
       if (Math.abs(decCredito - espPorMedio.CREDITO) > 0.009) camposConDiscrepancia.push('credito');
+      if (
+        body.declarado_qr !== undefined &&
+        body.declarado_qr !== null &&
+        Math.abs(decQr - espPorMedio.QR_TRANSFERENCIA) > 0.009
+      ) {
+        camposConDiscrepancia.push('qr');
+      }
       if (Math.abs(decFiado - espPorMedio.CUENTA_CORRIENTE) > 0.009) {
         camposConDiscrepancia.push('cuenta_corriente');
       }
@@ -443,14 +508,20 @@
       t.declarado_efectivo = decEfectivo;
       t.declarado_debito = decDebito;
       t.declarado_credito = decCredito;
+      t.declarado_qr = decQr;
       t.declarado_cuenta_corriente = decFiado;
       t.diferencia_efectivo = decEfectivo - espEfectivo;
       t.diferencia_total =
         decEfectivo +
         decDebito +
         decCredito +
+        decQr +
         decFiado -
-        (espEfectivo + espPorMedio.DEBITO + espPorMedio.CREDITO + espPorMedio.CUENTA_CORRIENTE);
+        (espEfectivo +
+          espPorMedio.DEBITO +
+          espPorMedio.CREDITO +
+          espPorMedio.QR_TRANSFERENCIA +
+          espPorMedio.CUENTA_CORRIENTE);
       t.estado_cuadre = !hayDiscrepancia
         ? 'EXACTO'
         : t.diferencia_total >= 0

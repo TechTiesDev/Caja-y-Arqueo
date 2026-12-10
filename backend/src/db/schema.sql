@@ -160,6 +160,16 @@ CREATE TABLE IF NOT EXISTS clientes_fiado (
     creado_en TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE TABLE IF NOT EXISTS proveedores (
+    id TEXT PRIMARY KEY,
+    empresa_id TEXT NOT NULL DEFAULT 'emp-default-01' REFERENCES empresas(id),
+    nombre TEXT NOT NULL,
+    telefono TEXT,
+    activo INTEGER NOT NULL DEFAULT 1 CHECK (activo IN (0, 1)),
+    creado_en TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE(empresa_id, nombre)
+);
+
 CREATE TABLE IF NOT EXISTS turnos_caja (
     id TEXT PRIMARY KEY,
     empresa_id TEXT NOT NULL DEFAULT 'emp-default-01' REFERENCES empresas(id),
@@ -181,7 +191,8 @@ CREATE TABLE IF NOT EXISTS turnos_caja (
     diferencia_efectivo REAL,
     diferencia_total REAL,
     estado_cuadre TEXT CHECK (estado_cuadre IN ('EXACTO', 'SOBRANTE', 'FALTANTE')),
-    observaciones_cierre TEXT
+    observaciones_cierre TEXT,
+    idempotency_key TEXT
 );
 
 CREATE TABLE IF NOT EXISTS movimientos_caja (
@@ -192,8 +203,12 @@ CREATE TABLE IF NOT EXISTS movimientos_caja (
     autorizado_por_id TEXT REFERENCES usuarios(id),
     tipo TEXT NOT NULL CHECK (tipo IN ('ENTRADA', 'SALIDA')),
     categoria TEXT NOT NULL CHECK (categoria IN ('PROVEEDOR', 'INSUMOS_MENORES', 'RETIRO_SEGURIDAD', 'AJUSTE_CAMBIO', 'OTRO')),
+    contraparte_tipo TEXT CHECK (contraparte_tipo IN ('DUENO', 'PROVEEDOR', 'SUPERVISOR')),
+    contraparte_id TEXT,
+    contraparte_nombre TEXT,
     monto REAL NOT NULL CHECK (monto > 0),
     motivo TEXT NOT NULL,
+    idempotency_key TEXT,
     creado_en TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
@@ -243,6 +258,7 @@ CREATE INDEX IF NOT EXISTS idx_archivos_empresa_entidad ON archivos_storage(empr
 CREATE INDEX IF NOT EXISTS idx_rubros_empresa ON rubros(empresa_id, activo);
 CREATE INDEX IF NOT EXISTS idx_medios_empresa ON medios_pago(empresa_id, activo);
 CREATE INDEX IF NOT EXISTS idx_clientes_empresa ON clientes_fiado(empresa_id, activo);
+CREATE INDEX IF NOT EXISTS idx_proveedores_empresa ON proveedores(empresa_id, activo);
 CREATE INDEX IF NOT EXISTS idx_ventas_empresa_turno ON ventas(empresa_id, turno_id, estado);
 CREATE INDEX IF NOT EXISTS idx_ventas_turno_estado ON ventas(turno_id, estado);
 CREATE INDEX IF NOT EXISTS idx_ventas_fecha_estado ON ventas(empresa_id, fecha_venta, estado);
@@ -250,4 +266,8 @@ CREATE INDEX IF NOT EXISTS idx_ventas_cajero_fecha ON ventas(empresa_id, cajero_
 CREATE INDEX IF NOT EXISTS idx_lineas_rubro_venta ON lineas_venta_rubro(rubro_id, venta_id);
 CREATE INDEX IF NOT EXISTS idx_pagos_medio_venta ON pagos_venta(medio_pago_id, venta_id);
 CREATE INDEX IF NOT EXISTS idx_movimientos_turno_tipo ON movimientos_caja(empresa_id, turno_id, tipo);
+CREATE INDEX IF NOT EXISTS idx_movimientos_empresa_fecha ON movimientos_caja(empresa_id, creado_en DESC);
 CREATE INDEX IF NOT EXISTS idx_turnos_puesto_estado ON turnos_caja(empresa_id, puesto_caja, estado);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turnos_unico_abierto ON turnos_caja(empresa_id, puesto_caja) WHERE estado = 'ABIERTO';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turnos_idempotency ON turnos_caja(empresa_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_movimientos_idempotency ON movimientos_caja(empresa_id, idempotency_key) WHERE idempotency_key IS NOT NULL;

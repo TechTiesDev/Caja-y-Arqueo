@@ -151,11 +151,6 @@ async function registrarVenta(
     if ((actor.rol === 'CAJERO' || actor.rol === 'OPERADOR') && cajeroFinalId !== actor.id) {
       throw new Error('Un Cajero solo puede registrar ventas a su propio nombre.');
     }
-    if ((actor.rol === 'SUPERVISOR' || actor.rol === 'DUENO') && cajeroFinalId === actor.id) {
-      throw new Error(
-        'Los Supervisores y Dueños solo pueden cobrar en nombre de otro personal, de rol igual o inferior.'
-      );
-    }
     if (cajeroFinalId !== actor.id) {
       const targetUser = await db.get(
         'SELECT id, rol, empresa_id FROM usuarios WHERE id = ? AND empresa_id = ?',
