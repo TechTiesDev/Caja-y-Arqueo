@@ -5,8 +5,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Caja y Arqueo — Almacén / Minimercado</title>
-  <link rel="manifest" href="manifest.json" />
+  <link rel="manifest" href="/manifest.json" />
   <meta name="theme-color" content="#a86b43" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Caja y Arqueo" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 
@@ -115,12 +119,27 @@
     </div>
 
     <div class="sidebar-footer">
+      <button type="button" id="btn-install-pwa" class="btn-secondary sidebar-btn hidden">
+        📲 Instalar App
+      </button>
       <button id="btn-salir-empresa-soporte" class="btn-secondary sidebar-btn hidden">
         ← Salir de la empresa
       </button>
       <button id="btn-logout" class="btn-logout-sidebar">Salir</button>
     </div>
   </aside>
+
+  <!-- Mini-modal instructivo para instalación en iOS Safari -->
+  <div id="modal-ios-pwa" class="login-overlay hidden" role="dialog" aria-modal="true">
+    <div class="login-card" style="max-width:420px;">
+      <h2>Instalar en iPhone / iPad</h2>
+      <p class="muted-note mt-12">
+        1) Tocá el botón <strong>Compartir (⬆️)</strong> abajo en Safari.<br />
+        2) Elegí <strong>"Agregar a inicio"</strong> para usar Caja y Arqueo a pantalla completa.
+      </p>
+      <button type="button" id="btn-close-ios-pwa" class="btn-primary-xl mt-16">Entendido</button>
+    </div>
+  </div>
 
   <main class="main-container hidden" id="app-main">
     <!-- ====================================================================

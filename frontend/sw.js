@@ -1,8 +1,17 @@
-const CACHE_NAME = 'caja-arqueo-pwa-v29';
-const ASSETS = ['/', '/index.html', '/styles.css', '/app.js'];
+const CACHE_NAME = 'caja-arqueo-pwa-v30';
+const STATIC_ASSETS = [
+  '/',
+  '/index.html',
+  '/styles.css',
+  '/app.js',
+  '/standalone-engine.js',
+  '/manifest.json',
+  '/icon-192.png',
+  '/icon-512.png',
+];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)));
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)));
   self.skipWaiting();
 });
 
@@ -16,25 +25,49 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  const url = event.request.url || '';
-  // Ignorar esquemas chrome-extension://, peticiones fuera del origen o rutas /api/
+  const req = event.request;
+  const url = req.url || '';
+
+  // Bypass estricto para métodos != GET, otros orígenes, /api/ y /auth/
   if (
-    event.request.method !== 'GET' ||
+    req.method !== 'GET' ||
     !url.startsWith(self.location.origin) ||
-    url.includes('/api/')
+    url.includes('/api/') ||
+    url.includes('/auth/')
   ) {
     return;
   }
 
+  // Network-First para navegaciones HTML (siempre sirve la versión más reciente tras un deploy)
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.status === 200 && res.type === 'basic') {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match('/index.html'))
+    );
+    return;
+  }
+
+  // Stale-While-Revalidate para assets estáticos propios
   event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res && res.status === 200 && res.type === 'basic') {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => { });
-        }
-        return res;
-      })
-      .catch(() => caches.match(event.request))
+    caches.match(req).then((cached) => {
+      const networkFetch = fetch(req)
+        .then((res) => {
+          if (res && res.status === 200 && res.type === 'basic') {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => cached);
+
+      return cached || networkFetch;
+    })
   );
 });

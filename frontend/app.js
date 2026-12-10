@@ -1439,10 +1439,70 @@ window.anularTicketUI = async (ventaId, numTicket) => {
 };
 
 /* 7. EVENT LISTENERS E INICIALIZACIÓN */
+function setupInstallPWAButton() {
+  const btnInstall = document.getElementById('btn-install-pwa');
+  const modalIos = document.getElementById('modal-ios-pwa');
+  const btnCloseIos = document.getElementById('btn-close-ios-pwa');
+  if (!btnInstall) return;
+
+  const isStandalone =
+    window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  if (isStandalone) {
+    btnInstall.classList.add('hidden');
+    return;
+  }
+
+  let deferredPrompt = null;
+  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+
+  if (isIos) {
+    btnInstall.classList.remove('hidden');
+  }
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    btnInstall.classList.remove('hidden');
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredPrompt = null;
+    btnInstall.classList.add('hidden');
+    showToast('✔ App instalada en tu dispositivo.');
+  });
+
+  btnInstall.onclick = async () => {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      const choice = await deferredPrompt.userChoice.catch(() => ({ outcome: 'dismissed' }));
+      deferredPrompt = null;
+      if (choice.outcome === 'accepted') {
+        btnInstall.classList.add('hidden');
+      }
+      return;
+    }
+    if (isIos && modalIos) {
+      toggleSidebar(false);
+      modalIos.classList.remove('hidden');
+    }
+  };
+
+  if (btnCloseIos && modalIos) {
+    btnCloseIos.onclick = () => modalIos.classList.add('hidden');
+  }
+}
+
 window.addEventListener('DOMContentLoaded', async () => {
-  if ('serviceWorker' in navigator) {
+  const isSecurePwaContext =
+    window.location.protocol === 'https:' ||
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1';
+
+  if ('serviceWorker' in navigator && isSecurePwaContext) {
     navigator.serviceWorker.register('/sw.js').catch(() => { });
   }
+
+  setupInstallPWAButton();
 
   window.addEventListener('online', () => {
     syncOfflineQueueIfNeeded();

@@ -144,6 +144,10 @@ async function handleRequest(req, res) {
           '.js': 'application/javascript; charset=utf-8',
           '.css': 'text/css; charset=utf-8',
           '.json': 'application/json; charset=utf-8',
+          '.png': 'image/png',
+          '.svg': 'image/svg+xml',
+          '.ico': 'image/x-icon',
+          '.webp': 'image/webp',
         };
         res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'text/plain; charset=utf-8' });
         return res.end(fs.readFileSync(filePath));
