@@ -106,7 +106,7 @@
       <button class="nav-tab sidebar-btn" data-view="dashboard" id="tab-dashboard">Métricas</button>
       <button class="nav-tab sidebar-btn" data-view="catalogo" id="tab-catalogo">Catálogo</button>
       <button class="nav-tab sidebar-btn" data-view="personal" id="tab-personal">Personal</button>
-      <button class="nav-tab sidebar-btn" data-view="auditoria" id="tab-auditoria">Historial y Auditoría</button>
+      <button class="nav-tab sidebar-btn" data-view="auditoria" id="tab-auditoria">Auditoría</button>
     </div>
 
     <!-- Menú Exclusivo de Soporte Fuera de Empresa (5.1) -->
@@ -652,6 +652,28 @@
               </tr>
             </thead>
             <tbody id="tbody-catalogo-clientes"></tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h2>Proveedores</h2>
+          <form id="form-nuevo-proveedor" class="form-stack mt-16">
+            <label for="input-prov-nombre">Nombre del Proveedor</label>
+            <input type="text" id="input-prov-nombre" placeholder="Ej: Distribuidora Sur" required />
+            <label for="input-prov-tel">Teléfono</label>
+            <input type="text" id="input-prov-tel" placeholder="Ej: 11-4444-3333" />
+            <button type="submit" id="btn-agregar-proveedor-catalogo" class="btn-primary-xl">➕ Agregar Proveedor</button>
+          </form>
+
+          <h2 class="mt-16">Proveedores Activos</h2>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Proveedor</th>
+                <th>Teléfono</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-catalogo-proveedores"></tbody>
           </table>
         </div>
       </div>

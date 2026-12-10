@@ -1438,6 +1438,21 @@ function renderVistaCatalogo() {
       )
       .join('');
   }
+
+  const tbodyProveedores = document.getElementById('tbody-catalogo-proveedores');
+  if (tbodyProveedores) {
+    const provs = state.catalogos.proveedores || [];
+    tbodyProveedores.innerHTML = provs.length
+      ? provs
+          .map(
+            (p) => `<tr>
+              <td><strong>${p.nombre}</strong></td>
+              <td>${p.telefono || '-'}</td>
+            </tr>`
+          )
+          .join('')
+      : '<tr><td colspan="2" class="muted-note">Sin proveedores cargados.</td></tr>';
+  }
 }
 
 window.eliminarRubroUI = async (rubroId, nombre) => {
@@ -2103,6 +2118,30 @@ window.addEventListener('DOMContentLoaded', async () => {
       } catch (err) {
         showToast(err.message, true);
       }
+    };
+  }
+
+  const formProveedorCatalogo = document.getElementById('form-nuevo-proveedor');
+  if (formProveedorCatalogo) {
+    formProveedorCatalogo.onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('btn-agregar-proveedor-catalogo');
+      await withButtonLock(btn, async () => {
+        try {
+          await apiFetch('/api/catalogos/proveedores', {
+            method: 'POST',
+            body: JSON.stringify({
+              nombre: document.getElementById('input-prov-nombre').value,
+              telefono: document.getElementById('input-prov-tel').value,
+            }),
+          });
+          showToast('Proveedor agregado al catálogo.');
+          e.target.reset();
+          await refreshAll();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
     };
   }
 
