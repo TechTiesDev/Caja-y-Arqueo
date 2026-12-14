@@ -34,11 +34,11 @@
   --danger-top: #bf5449;
   --danger-bottom: #a64137;
   --danger-lip: #782b23;
-  --danger-text: #7f1d1d;
-  --danger-bg-soft: #fee2e2;
-  --danger-border-soft: #991b1b;
-  --danger-badge-bg: #b91c1c;
-  --danger-badge-text: #ffffff;
+  --danger-text: #7d322d;
+  --danger-bg-soft: #f3e2e0;
+  --danger-border-soft: #c99490;
+  --danger-badge-bg: #f3e2e0;
+  --danger-badge-text: #7d322d;
 
   /* Selección activa */
   --sel-bg: #e1ece0;
@@ -1264,9 +1264,7 @@ label {
 
 .valor-faltante {
   color: var(--danger-text);
-  background: var(--danger-bg-soft);
   font-weight: 800;
-  border-radius: 6px;
 }
 
 /* C3: Patrón reutilizable de tarjetas apiladas en móvil (320px-430px, vertical y horizontal) */
