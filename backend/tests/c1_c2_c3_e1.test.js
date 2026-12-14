@@ -366,4 +366,52 @@ describe('C1, C2, C3 y E1 — QR en Cierre, Historial Unificado/Titularidad, Cob
     assert.ok(queryCount <= 9, `Se esperaban <= 9 roundtrips en abrirTurnoCaja, hubo ${queryCount}`);
     assert.ok(elapsedMs >= RTT_MS * 6, `Benchmark de latencia ejecutado (${elapsedMs}ms, ${queryCount} RTT)`);
   });
+
+  it('C2/C1 (Auditoría): GET /api/turnos/arqueos devuelve historial con FALTANTE != 0 para Dueño y 403 para Supervisor/Cajero', async () => {
+    const resAbrir = await apiRequest('/api/turnos/abrir', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenCajero}` },
+      body: { puesto_caja: 'CAJA-ARQ-FALT', fondo_inicial: 3000, idempotency_key: 'idem-arq-falt' },
+    });
+    assert.equal(resAbrir.status, 201);
+    const turno = await resAbrir.json();
+
+    const resCierre = await apiRequest('/api/turnos/cerrar-arqueo', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenCajero}` },
+      body: {
+        turno_id: turno.id,
+        declarado_efectivo: 2500,
+        declarado_debito: 0,
+        declarado_credito: 0,
+        declarado_qr: 0,
+        declarado_cuenta_corriente: 0,
+        validar_discrepancia: true,
+        forzar_cierre: true,
+      },
+    });
+    assert.equal(resCierre.status, 200);
+
+    // Supervisor y Cajero -> 403 Forbidden
+    const resSup = await apiRequest('/api/turnos/arqueos', {
+      headers: { Authorization: `Bearer ${tokenSupervisor}` },
+    });
+    assert.equal(resSup.status, 403);
+
+    const resCaj = await apiRequest('/api/turnos/arqueos', {
+      headers: { Authorization: `Bearer ${tokenCajero}` },
+    });
+    assert.equal(resCaj.status, 403);
+
+    // Dueño -> 200 OK con el cierre FALTANTE (-500)
+    const resDueno = await apiRequest('/api/turnos/arqueos', {
+      headers: { Authorization: `Bearer ${tokenDueno}` },
+    });
+    assert.equal(resDueno.status, 200);
+    const { historial_arqueos } = await resDueno.json();
+    const cerradoFaltante = historial_arqueos.find((a) => a.id === turno.id);
+    assert.ok(cerradoFaltante);
+    assert.equal(cerradoFaltante.estado_cuadre, 'FALTANTE');
+    assert.equal(cerradoFaltante.diferencia_efectivo, -500);
+  });
 });

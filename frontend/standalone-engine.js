@@ -394,6 +394,20 @@
       return t;
     }
 
+    if (method === 'GET' && pathname === '/api/turnos/arqueos') {
+      const arqueos = (db.turnos || [])
+        .filter((t) => t.empresa_id === empresaId)
+        .slice(0, 50)
+        .map((t) => {
+          const usr = db.usuarios.find((u) => u.id === t.cajero_apertura_id);
+          return {
+            ...t,
+            cajero_nombre: usr ? usr.nombre : 'Cajero',
+          };
+        });
+      return { historial_arqueos: arqueos };
+    }
+
     if (method === 'GET' && pathname === '/api/turnos/movimientos') {
       const movs = (db.movimientos || [])
         .filter((m) => m.empresa_id === empresaId)

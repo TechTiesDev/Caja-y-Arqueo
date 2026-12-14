@@ -24,6 +24,7 @@ const {
   listarMovimientosCaja,
   obtenerResumenAcotadoSupervisor,
   cerrarTurnoArqueoCiego,
+  listarHistorialArqueos,
 } = require('./services/turnos.service');
 const {
   registrarVenta,
@@ -524,6 +525,15 @@ async function handleRequest(req, res) {
         obtenerResumenAcotadoSupervisor(db, turnoId, actor)
       );
       return sendJson(res, 200, resumen);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/turnos/arqueos') {
+      const actor = await requirePermission(req, 'VER_AUDIT_LOGS', { db });
+      const limit = Number(url.searchParams.get('limit') || 50);
+      const historial_arqueos = await runWithDbContext(buildActorRlsContext(actor), () =>
+        listarHistorialArqueos(db, actor.empresa_id, { limit })
+      );
+      return sendJson(res, 200, { historial_arqueos });
     }
 
     if (req.method === 'POST' && pathname === '/api/turnos/cerrar-arqueo') {

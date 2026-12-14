@@ -34,6 +34,9 @@
   --danger-top: #bf5449;
   --danger-bottom: #a64137;
   --danger-lip: #782b23;
+  --danger-text: #a61b1b;
+  --danger-bg-soft: #fde8e8;
+  --danger-border-soft: #d97777;
 
   /* Selección activa */
   --sel-bg: #e1ece0;
@@ -1242,4 +1245,81 @@ label {
   background: linear-gradient(180deg, var(--primary-top) 0%, var(--primary-bottom) 100%);
   color: #fffaf5;
   border-color: var(--primary-lip);
+}
+
+/* C1 (Métricas/Auditoría): Resaltado accesible de Faltante != 0 con tokens de diseño */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --danger-text: #fca5a5;
+    --danger-bg-soft: rgba(220, 38, 38, 0.22);
+    --danger-border-soft: #f87171;
+  }
+}
+
+.estado-faltante-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: 800;
+  color: var(--danger-text);
+  background: var(--danger-bg-soft);
+  border: 1px solid var(--danger-border-soft);
+}
+
+.valor-faltante {
+  color: var(--danger-text);
+  font-weight: 800;
+}
+
+/* C3: Patrón reutilizable de tarjetas apiladas en móvil (320px-430px, vertical y horizontal) */
+@media (max-width: 768px) {
+  .responsive-stack-table,
+  .responsive-stack-table tbody,
+  .responsive-stack-table tr,
+  .responsive-stack-table td {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .responsive-stack-table thead {
+    display: none;
+  }
+
+  .responsive-stack-table tr {
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+
+  .responsive-stack-table tr:last-child {
+    margin-bottom: 0;
+  }
+
+  .responsive-stack-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    border-bottom: 1px dashed var(--border);
+    text-align: right;
+    word-break: break-word;
+  }
+
+  .responsive-stack-table td:last-child {
+    border-bottom: none;
+  }
+
+  .responsive-stack-table td::before {
+    content: attr(data-label);
+    font-weight: 700;
+    color: var(--muted);
+    text-align: left;
+    flex-shrink: 0;
+  }
 }

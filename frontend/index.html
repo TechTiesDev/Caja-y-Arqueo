@@ -551,56 +551,37 @@
         </div>
       </div>
 
-      <div class="two-col-grid mt-16">
-        <div class="card">
-          <h2>Ventas por Hora</h2>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Hora</th>
-                <th>Tickets</th>
-                <th>Total ($)</th>
-              </tr>
-            </thead>
-            <tbody id="tbody-horas"></tbody>
-          </table>
+      <div class="card mt-16">
+        <h2>Ventas por Hora</h2>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Hora</th>
+              <th>Tickets</th>
+              <th>Total ($)</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-horas"></tbody>
+        </table>
 
-          <h2 class="mt-16">Análisis Diario / Semanal / Mensual / Anual</h2>
-          <div class="period-tabs mt-12" id="dashboard-period-tabs">
-            <button type="button" class="btn-outline-sm active" data-period-tab="diario">Diario</button>
-            <button type="button" class="btn-outline-sm" data-period-tab="semanal">Semanal</button>
-            <button type="button" class="btn-outline-sm" data-period-tab="mensual">Mensual</button>
-            <button type="button" class="btn-outline-sm" data-period-tab="anual">Anual</button>
-          </div>
-          <table class="data-table mt-12">
-            <thead id="thead-periodo-analisis">
-              <tr>
-                <th>Fecha</th>
-                <th>Día</th>
-                <th>Tickets</th>
-                <th>Total ($)</th>
-              </tr>
-            </thead>
-            <tbody id="tbody-dias"></tbody>
-          </table>
+        <h2 class="mt-16">Análisis Diario / Semanal / Mensual / Anual</h2>
+        <div class="period-tabs mt-12" id="dashboard-period-tabs">
+          <button type="button" class="btn-outline-sm active" data-period-tab="diario">Diario</button>
+          <button type="button" class="btn-outline-sm" data-period-tab="semanal">Semanal</button>
+          <button type="button" class="btn-outline-sm" data-period-tab="mensual">Mensual</button>
+          <button type="button" class="btn-outline-sm" data-period-tab="anual">Anual</button>
         </div>
-
-        <div class="card">
-          <h2>Cierres de Caja del Día e Histórico</h2>
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Apertura</th>
-                <th>Cajero</th>
-                <th>Declarado</th>
-                <th>Esperado</th>
-                <th>Diferencia</th>
-                <th>Estado</th>
-              </tr>
-            </thead>
-            <tbody id="tbody-arqueos"></tbody>
-          </table>
-        </div>
+        <table class="data-table mt-12">
+          <thead id="thead-periodo-analisis">
+            <tr>
+              <th>Fecha</th>
+              <th>Día</th>
+              <th>Tickets</th>
+              <th>Total ($)</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-dias"></tbody>
+        </table>
       </div>
     </section>
 
@@ -724,6 +705,26 @@
          VISTA INDEPENDIENTE: AUDITORÍA Y CONTROL DE TICKETS
          ==================================================================== -->
     <section id="view-auditoria" class="view-section">
+      <div class="card mb-16" id="card-cierres-arqueos-auditoria">
+        <div class="dashboard-toolbar">
+          <h2>Cierres de Caja del Día e Histórico</h2>
+          <button type="button" id="btn-refrescar-arqueos" class="btn-outline-sm">Actualizar</button>
+        </div>
+        <table class="data-table responsive-stack-table mt-12">
+          <thead>
+            <tr>
+              <th>Apertura</th>
+              <th>Cajero</th>
+              <th>Declarado</th>
+              <th>Esperado</th>
+              <th>Diferencia</th>
+              <th>Estado</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-arqueos"></tbody>
+        </table>
+      </div>
+
       <div class="card mb-16">
         <div class="dashboard-toolbar">
           <h2>Historial Unificado de Movimientos</h2>

@@ -691,6 +691,33 @@ async function cerrarTurnoArqueoCiego(
   };
 }
 
+async function listarHistorialArqueos(db = getDb(), empresaId, { limit = 50 } = {}) {
+  const effectiveEmpresaId = empresaId || getDefaultEmpresaId(db);
+  const safeLimit = Math.min(200, Math.max(1, Number(limit) || 50));
+  const rows = await db.all(
+    `SELECT
+       t.id, t.empresa_id, t.puesto_caja, t.nombre_turno, t.estado, t.abierto_en, t.cerrado_en,
+       u.nombre AS cajero_nombre,
+       t.fondo_inicial, t.declarado_efectivo, t.esperado_efectivo,
+       t.diferencia_efectivo, t.diferencia_total, t.estado_cuadre
+     FROM turnos_caja t
+     JOIN usuarios u ON u.id = t.cajero_apertura_id
+     WHERE t.empresa_id = ?
+     ORDER BY t.abierto_en DESC
+     LIMIT ?`,
+    [effectiveEmpresaId, safeLimit]
+  );
+
+  return rows.map((r) => ({
+    ...r,
+    fondo_inicial: Number(r.fondo_inicial || 0),
+    declarado_efectivo: r.declarado_efectivo !== null && r.declarado_efectivo !== undefined ? Number(r.declarado_efectivo) : null,
+    esperado_efectivo: r.esperado_efectivo !== null && r.esperado_efectivo !== undefined ? Number(r.esperado_efectivo) : null,
+    diferencia_efectivo: r.diferencia_efectivo !== null && r.diferencia_efectivo !== undefined ? Number(r.diferencia_efectivo) : null,
+    diferencia_total: r.diferencia_total !== null && r.diferencia_total !== undefined ? Number(r.diferencia_total) : null,
+  }));
+}
+
 module.exports = {
   ensureTurnoInDb,
   abrirTurnoCaja,
@@ -702,4 +729,5 @@ module.exports = {
   calcularSaldosEsperadosTurno,
   obtenerResumenAcotadoSupervisor,
   cerrarTurnoArqueoCiego,
+  listarHistorialArqueos,
 };

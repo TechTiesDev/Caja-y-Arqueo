@@ -1328,23 +1328,67 @@ async function loadDashboardVivo() {
       .join('');
 
     renderPeriodoAnalisisTabla(state.dashboardPeriodTab || 'diario');
-
-    document.getElementById('tbody-arqueos').innerHTML = d.historial_arqueos
-      .map((a) => {
-        const horaAp = new Date(a.abierto_en).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
-        return `<tr>
-          <td>${horaAp} hs (${a.estado})</td>
-          <td>${a.cajero_nombre.split('(')[0].trim()}</td>
-          <td>${a.declarado_efectivo !== null ? '$' + a.declarado_efectivo : '-'}</td>
-          <td>${a.esperado_efectivo !== null ? '$' + a.esperado_efectivo : 'En curso'}</td>
-          <td>${a.diferencia_efectivo !== null ? '$' + a.diferencia_efectivo : '-'}</td>
-          <td><strong>${a.estado_cuadre || a.estado}</strong></td>
-        </tr>`;
-      })
-      .join('');
   } catch {
     // Silencioso
   }
+}
+
+function renderHistorialArqueosTabla(historial = []) {
+  const tbody = document.getElementById('tbody-arqueos');
+  if (!tbody) return;
+  if (!historial.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted-note">Sin cierres registrados.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = historial
+    .map((a) => {
+      const horaAp = new Date(a.abierto_en).toLocaleTimeString('es-AR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const difEf = a.diferencia_efectivo !== null && a.diferencia_efectivo !== undefined
+        ? Number(a.diferencia_efectivo)
+        : null;
+      const difTot = a.diferencia_total !== null && a.diferencia_total !== undefined
+        ? Number(a.diferencia_total)
+        : null;
+      const difMostrar = difEf !== null ? difEf : difTot;
+      const esFaltanteNoCero =
+        a.estado_cuadre === 'FALTANTE' &&
+        ((difEf !== null && Math.abs(difEf) > 0.009) ||
+          (difTot !== null && Math.abs(difTot) > 0.009));
+
+      const difTexto =
+        difMostrar === null
+          ? '-'
+          : difMostrar < 0
+            ? `-$${Math.abs(difMostrar).toLocaleString('es-AR')}`
+            : `$${difMostrar.toLocaleString('es-AR')}`;
+
+      const estadoLabel =
+        a.estado_cuadre === 'FALTANTE'
+          ? 'Faltante'
+          : a.estado_cuadre === 'SOBRANTE'
+            ? 'Sobrante'
+            : a.estado_cuadre === 'EXACTO'
+              ? 'Exacto'
+              : a.estado;
+
+      const estadoHtml = esFaltanteNoCero
+        ? `<span class="estado-faltante-badge">⚠ ${estadoLabel}</span>`
+        : `<strong>${estadoLabel}</strong>`;
+
+      return `<tr class="${esFaltanteNoCero ? 'row-faltante' : ''}">
+        <td data-label="Apertura">${horaAp} hs (${a.estado})</td>
+        <td data-label="Cajero">${(a.cajero_nombre || 'Sin dato').split('(')[0].trim()}</td>
+        <td data-label="Declarado">${a.declarado_efectivo !== null && a.declarado_efectivo !== undefined ? '$' + Number(a.declarado_efectivo).toLocaleString('es-AR') : '-'}</td>
+        <td data-label="Esperado">${a.esperado_efectivo !== null && a.esperado_efectivo !== undefined ? '$' + Number(a.esperado_efectivo).toLocaleString('es-AR') : 'En curso'}</td>
+        <td data-label="Diferencia" class="${esFaltanteNoCero ? 'valor-faltante' : ''}">${difTexto}</td>
+        <td data-label="Estado">${estadoHtml}</td>
+      </tr>`;
+    })
+    .join('');
 }
 
 function renderPeriodoAnalisisTabla(tab = 'diario') {
@@ -1497,6 +1541,9 @@ async function loadVistaAuditoria() {
         </div>`
       )
       .join('');
+
+    const arqueosRes = await apiFetch('/api/turnos/arqueos?limit=50');
+    renderHistorialArqueosTabla(arqueosRes.historial_arqueos || []);
 
     const movsRes = await apiFetch('/api/turnos/movimientos?limit=50');
     const tbodyMovs = document.getElementById('tbody-historial-movimientos');
@@ -1861,6 +1908,11 @@ window.addEventListener('DOMContentLoaded', async () => {
   const btnRefrescarHist = document.getElementById('btn-refrescar-historial');
   if (btnRefrescarHist) {
     btnRefrescarHist.onclick = () => loadVistaAuditoria();
+  }
+
+  const btnRefrescarArqueos = document.getElementById('btn-refrescar-arqueos');
+  if (btnRefrescarArqueos) {
+    btnRefrescarArqueos.onclick = () => loadVistaAuditoria();
   }
 
   document.getElementById('btn-confirmar-movimiento').onclick = confirmarMovimientoEfectivo;
