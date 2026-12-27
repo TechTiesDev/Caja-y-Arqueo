@@ -80,10 +80,26 @@ function uuidv7Client() {
   return `${hexTs.slice(0, 8)}-${hexTs.slice(8, 12)}-7${hexRand.slice(0, 3)}-8${hexRand.slice(3, 6)}-${hexRand.slice(6, 18)}`;
 }
 
+function getApiBaseUrl() {
+  const raw = (window.APP_CONFIG && window.APP_CONFIG.API_BASE_URL) || '';
+  return String(raw).trim().replace(/\/+$/, '');
+}
+
+function apiUrl(path) {
+  if (!path) return getApiBaseUrl();
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const base = getApiBaseUrl();
+  return base ? `${base}${normalizedPath}` : normalizedPath;
+}
+
 async function apiFetch(path, options = {}) {
-  // Si se ejecuta dentro del prototipo APK Android (file://) o en modo autónomo, usar el motor embebido
+  const apiBaseUrl = getApiBaseUrl();
+  const hasConfiguredApiBase = Boolean(apiBaseUrl);
+
+  // Si se ejecuta dentro del prototipo APK Android (file://) o en modo autónomo (solo sin API_BASE_URL), usar el motor embebido
   if (
-    (window.location.protocol === 'file:' || state.useStandaloneFallback) &&
+    (window.location.protocol === 'file:' || (!hasConfiguredApiBase && state.useStandaloneFallback)) &&
     typeof window.handleStandaloneApi === 'function'
   ) {
     return window.handleStandaloneApi(path, options);
@@ -91,9 +107,13 @@ async function apiFetch(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
   try {
-    const res = await fetch(path, { ...options, headers });
-    // Si el hosting estático (ej. Vercel/GitHub Pages sin runtime Node24) devuelve 404/502 en /api, activar motor autónomo
-    if ((res.status === 404 || res.status >= 500) && typeof window.handleStandaloneApi === 'function') {
+    const res = await fetch(apiUrl(path), { ...options, headers });
+    // Solo activar motor autónomo en hosting estático sin backend (API_BASE_URL vacío)
+    if (
+      !hasConfiguredApiBase &&
+      (res.status === 404 || res.status >= 500) &&
+      typeof window.handleStandaloneApi === 'function'
+    ) {
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         state.useStandaloneFallback = true;
@@ -105,6 +125,7 @@ async function apiFetch(path, options = {}) {
     return data;
   } catch (err) {
     if (
+      !hasConfiguredApiBase &&
       (err.name === 'TypeError' || String(err.message).includes('Failed to fetch')) &&
       typeof window.handleStandaloneApi === 'function'
     ) {
@@ -2114,7 +2135,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   const triggerExport = async (formato) => {
     try {
-      const res = await fetch(`/api/analitica/exportar?formato=${formato}`, {
+      const res = await fetch(apiUrl(`/api/analitica/exportar?formato=${formato}`), {
         headers: { Authorization: `Bearer ${state.token}` },
       });
       const blob = await res.blob();
@@ -2239,7 +2260,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       try {
         const qs = buildAnalyticsQueryParams();
         qs.set('tipo', 'zip');
-        const res = await fetch(`/api/v1/sistema/analytics/export?${qs.toString()}`, {
+        const res = await fetch(apiUrl(`/api/v1/sistema/analytics/export?${qs.toString()}`), {
           headers: { Authorization: `Bearer ${state.token}` },
         });
         if (!res.ok) {
@@ -2306,7 +2327,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   if (window.location.protocol !== 'file:' && !window.location.hostname.endsWith('.vercel.app')) {
     try {
-      const evtSource = new EventSource('/api/analitica/stream');
+      const evtSource = new EventSource(apiUrl('/api/analitica/stream'));
       evtSource.onmessage = () => {
         if ((state.usuario?.rol === 'DUENO' || state.usuario?.rol === 'SOPORTE') && state.activeView === 'dashboard') {
           loadDashboardVivo();

@@ -1,8 +1,9 @@
-const CACHE_NAME = 'caja-arqueo-pwa-v35';
+const CACHE_NAME = 'caja-arqueo-pwa-v36';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/styles.css',
+  '/config.js',
   '/app.js',
   '/standalone-engine.js',
   '/manifest.json',

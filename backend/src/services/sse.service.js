@@ -1,6 +1,7 @@
+const { buildCorsHeaders } = require('../utils/cors');
 const clients = new Set();
 
-function subscribeClient(res) {
+function subscribeClient(res, req = null) {
   const isServerless = Boolean(
     process.env.VERCEL ||
       process.env.AWS_LAMBDA_FUNCTION_NAME ||
@@ -11,7 +12,7 @@ function subscribeClient(res) {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     Connection: isServerless ? 'close' : 'keep-alive',
-    'Access-Control-Allow-Origin': '*',
+    ...buildCorsHeaders(req),
   });
   res.write(
     `retry: 60000\ndata: ${JSON.stringify({

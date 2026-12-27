@@ -50,6 +50,7 @@ const {
 } = require('./services/multitenant.service');
 const { subscribeClient } = require('./services/sse.service');
 const { createModularApp } = require('./app');
+const { buildCorsHeaders } = require('./utils/cors');
 
 const FRONTEND_DIR = path.join(__dirname, '..', '..', 'frontend');
 const modularApp = createModularApp();
@@ -57,9 +58,7 @@ const modularApp = createModularApp();
 function sendJson(res, statusCode, data) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    ...buildCorsHeaders(res.__req),
   });
   res.end(JSON.stringify(data));
 }
@@ -102,8 +101,10 @@ function buildActorRlsContext(actor) {
 }
 
 async function handleRequest(req, res) {
+  res.__req = req;
   if (req.method === 'OPTIONS') {
-    return sendJson(res, 200, { ok: true });
+    res.writeHead(204, buildCorsHeaders(req));
+    return res.end();
   }
 
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(req.method || '').toUpperCase())) {
@@ -640,13 +641,13 @@ async function handleRequest(req, res) {
       res.writeHead(200, {
         'Content-Type': archivo.contentType,
         'Content-Disposition': `attachment; filename="${archivo.filename}"`,
-        'Access-Control-Allow-Origin': '*',
+        ...buildCorsHeaders(req),
       });
       return res.end(archivo.content);
     }
 
     if (req.method === 'GET' && pathname === '/api/analitica/stream') {
-      return subscribeClient(res);
+      return subscribeClient(res, req);
     }
 
     // =========================================================================

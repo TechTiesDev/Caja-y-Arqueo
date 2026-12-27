@@ -7,13 +7,12 @@ const { storageModule } = require('./modules/storage/storage.module');
 const { cajaArqueoModule } = require('./modules/caja-arqueo/caja-arqueo.module');
 const { createAnalyticsExportModule } = require('./modules/analytics-export/analytics-export.module');
 const { fetchCajaArqueoRawTransactions } = require('./modules/analytics-export/caja-arqueo.provider');
+const { buildCorsHeaders } = require('./utils/cors');
 
 function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Request-Id',
+    ...buildCorsHeaders(res.__req),
   });
   res.end(JSON.stringify(payload));
 }
@@ -73,8 +72,10 @@ function createModularApp({ db = null, extraModules = [] } = {}) {
   }
 
   async function handleRequest(req, res) {
+    res.__req = req;
     if (req.method === 'OPTIONS') {
-      return sendJson(res, 200, { ok: true });
+      res.writeHead(204, buildCorsHeaders(req));
+      return res.end();
     }
 
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(req.method || '').toUpperCase())) {

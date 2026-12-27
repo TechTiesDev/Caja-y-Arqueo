@@ -3,6 +3,7 @@ const { config } = require('../../core/config');
 const { createZipBuffer } = require('../../core/zip');
 const { ValidationError } = require('../../core/errors');
 const { recordAudit } = require('../audit/audit.module');
+const { buildCorsHeaders } = require('../../utils/cors');
 
 const DETAIL_COLUMNS = [
   'proyecto',
@@ -292,11 +293,12 @@ function createAnalyticsExportModule({
           });
 
           const stamp = new Date().toISOString().slice(0, 10);
+          const corsHdrs = buildCorsHeaders(res.__req);
           if (tipo === 'resumen') {
             res.writeHead(200, {
               'Content-Type': 'text/csv; charset=utf-8',
               'Content-Disposition': `attachment; filename="01_resumen_metricas_${stamp}.csv"`,
-              'Access-Control-Allow-Origin': '*',
+              ...corsHdrs,
             });
             res.end(csvResumen);
             return { __rawSent: true };
@@ -306,7 +308,7 @@ function createAnalyticsExportModule({
             res.writeHead(200, {
               'Content-Type': 'text/csv; charset=utf-8',
               'Content-Disposition': `attachment; filename="02_transacciones_anonimizadas_${stamp}.csv"`,
-              'Access-Control-Allow-Origin': '*',
+              ...corsHdrs,
             });
             res.end(csvDetalle);
             return { __rawSent: true };
@@ -320,7 +322,7 @@ function createAnalyticsExportModule({
           res.writeHead(200, {
             'Content-Type': 'application/zip',
             'Content-Disposition': `attachment; filename="analitica_demografica_${proyecto}_${stamp}.zip"`,
-            'Access-Control-Allow-Origin': '*',
+            ...corsHdrs,
           });
           res.end(zipBuf);
           return { __rawSent: true };
