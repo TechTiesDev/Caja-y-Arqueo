@@ -118,7 +118,7 @@ function cleanPgConnectionString(rawUrl) {
 function isLocalPostgresUrl(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
-    return ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname);
+    return ['localhost', '127.0.0.1', '::1', 'ecosistema-postgres'].includes(parsed.hostname);
   } catch {
     return false;
   }
@@ -138,7 +138,11 @@ function createPostgresAdapter(connectionString, customPool = null) {
   configurePgTypesOnce(pg);
 
   const cleanUrl = cleanPgConnectionString(connectionString || '');
-  const useSsl = cleanUrl && !isLocalPostgresUrl(cleanUrl);
+  const useSsl =
+    cleanUrl &&
+    String(process.env.PGSSLMODE || '').toLowerCase() !== 'disable' &&
+    !/sslmode=disable/i.test(connectionString || '') &&
+    !isLocalPostgresUrl(cleanUrl);
   let dbHost = 'postgresql-remote';
   try {
     dbHost = new URL(cleanUrl).hostname || 'postgresql-remote';
