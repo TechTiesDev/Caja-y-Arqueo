@@ -2,7 +2,7 @@
   // Configuración de endpoint API para despliegues desacoplados (ej. Cloudflare Pages -> VPS).
   // En modo todo-en-uno local/VPS o APK Android (file://), dejar API_BASE_URL vacío ('').
   var config = {
-    API_BASE_URL: 'https://api-cya.ties.com.ar/api/v1',
+    API_BASE_URL: 'https://api-cya.ties.com.ar',
     // API_BASE_URL: 'https://api-caja.tudominio.com',
   };
 
